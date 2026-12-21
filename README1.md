@@ -1,6 +1,6 @@
 # RingSeal
 
-Windows 内核级权限管控工具（纯 C）。
+Windows 内核级权限管控工具（内核与服务为 C，界面层 C++/Dear ImGui）。
 
 - **联网管理**：按软件精确控制可访问的域名/IP——弹框时可放行此软件全部访问、
   仅允许该目标、或禁止该目标。
@@ -8,20 +8,21 @@ Windows 内核级权限管控工具（纯 C）。
   正在访问哪些文件夹。
 - **剪贴板管控**：系统剪贴板接管开关 + 内建剪贴板，记录哪些软件在访问剪贴板；
   用户主动 Ctrl+V 放行并记日志。
-- **弹框确认**：火绒式弹框，每次待决访问由用户选择放行或禁止。
+- **弹框确认**：每次待决访问由用户在弹框中选择放行或禁止。
 
 ## 状态
 
-v1 目标：**可编译**（内核驱动 + 用户态服务/弹框/CLI）。编译验证在
+v1 目标：**可编译**（内核驱动 + 用户态服务 + 弹框/主界面）。编译验证在
 GitHub CI；结构与硬约束见 [CLAUDE.md](CLAUDE.md)。
 
 ## 结构
 
 | 目录 | 内容 |
 |---|---|
-| `driver/` | 内核驱动 RingSeal.sys（minifilter 文件管控 + WFP 网络管控） |
-| `service/` | 用户态服务 RingSealSvc.exe（通信、规则、剪贴板、日志） |
-| `popup/` | 弹框 RingSealPop.exe |
-| `cli/` | 命令行 RingSealCli.exe |
-| `common/` | 跨内核/用户态契约与便携核心（含单元测试锚定的语义） |
+| `driver/` | 内核驱动 RingSeal.sys（minifilter 文件管控 + WFP 网络管控，C） |
+| `service/` | 用户态服务 RingSealSvc.exe（通信、规则、剪贴板、日志，C） |
+| `popup/` | 弹框 RingSealPop.exe（C++/Dear ImGui） |
+| `gui/` | 主界面 RingSealGui.exe（C++/Dear ImGui） |
+| `ui-base/` | UI 基座：DX11 壳、字体/图标加载、Parsec 级风格基线（popup/gui 共用） |
+| `common/` | 跨内核/用户态契约与便携核心（含单元测试锚定的语义，C） |
 | `tests/` | 便携核心单元测试（gcc） |

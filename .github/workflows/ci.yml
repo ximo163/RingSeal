@@ -2,6 +2,7 @@
 # job id 是 .orchestrator/pipeline.yaml required_checks 的等名对象：
 #   ubuntu-tests / windows-driver / windows-user——改名两侧必须同步。
 # windows-2022 runner 自带 WDK 10.1.26100 + VSIX + VS2022(v143)。
+# 语言分栈（所有者 2026-12-21）：driver/service/common=C，popup/gui/ui-base=C++17。
 name: ci
 
 on:
@@ -30,9 +31,11 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: microsoft/setup-msbuild@v2
-      - name: build service
+      - name: build service (C)
         run: msbuild service/RingSealSvc.vcxproj /p:Configuration=Release /p:Platform=x64 /m
-      - name: build popup
+      - name: build ui-base smoke (C++/Dear ImGui)
+        run: msbuild ui-base/RingSealUiSmoke.vcxproj /p:Configuration=Release /p:Platform=x64 /m
+      - name: build popup (C++/Dear ImGui)
         run: msbuild popup/RingSealPop.vcxproj /p:Configuration=Release /p:Platform=x64 /m
-      - name: build cli
-        run: msbuild cli/RingSealCli.vcxproj /p:Configuration=Release /p:Platform=x64 /m
+      - name: build gui (C++/Dear ImGui)
+        run: msbuild gui/RingSealGui.vcxproj /p:Configuration=Release /p:Platform=x64 /m
