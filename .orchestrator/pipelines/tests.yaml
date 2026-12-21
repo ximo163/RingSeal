@@ -1,0 +1,36 @@
+# 给老代码补现状测试的任务：issue 打 pipeline:tests 标签走这一份（ximo163/RingSeal，
+# 由 ./dev.sh init-repo 生成后按 C 语言适配）。只加测试、不改代码。
+#
+# 与默认流水线同理（见 .orchestrator/pipeline.yaml 头注）：容器里没有 gcc，
+# 测试跑不进去——写-tests 的验证门是 PR 的 GitHub CI（ubuntu-tests job：
+# make -C tests），required_checks 等它。allowed_paths 在提交后即拦越界改动。
+version: 1
+base: main
+
+# 与 ci.yml 的 job id 一致：新测试必须在现有代码上全部通过。
+required_checks: [ubuntu-tests]
+
+stages:
+  - id: write-tests
+    kind: agent
+    model: strong                 # 符号名：要在 worker 的 AGENT_MODELS 里有映射
+    prompt: prompts/characterize.md
+    max_turns: 80
+    allowed_paths:                # 只能新增测试和测试数据，改别的都算越界
+      - "tests/"
+      - "tests/testdata/"
+    append_only:                  # 已有的测试不能改、不能删：不许靠改旧测试凑数
+      - "tests/*.c"
+    # 无 suites：容器无编译器，测试过不过由 ubuntu-tests job 判。
+    ci: true                      # 测试的 PR 从这里开出来，等 required_checks
+    attempts: 3
+  - id: review-tests
+    kind: review
+    model: judge                  # 审核尽量用和写测试不同的模型
+    prompt: prompts/review-characterize.md
+    max_rejects: 3
+    on_reject: write-tests        # 驳回的理由回到写测试的重写
+  - id: merge
+    kind: merge
+    allowed_paths:                # 合并前再核一遍：整个 PR 只动了测试
+      - "tests/"

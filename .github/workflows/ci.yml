@@ -1,0 +1,38 @@
+# RingSeal 的编译验证面（详见 CLAUDE.md「怎么编译和测试」与本文件注释）。
+# job id 是 .orchestrator/pipeline.yaml required_checks 的等名对象：
+#   ubuntu-tests / windows-driver / windows-user——改名两侧必须同步。
+# windows-2022 runner 自带 WDK 10.1.26100 + VSIX + VS2022(v143)。
+name: ci
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  ubuntu-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: portable core tests (gcc, make)
+        run: make -C tests
+
+  windows-driver:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: build driver (WDK, x64 Release)
+        run: msbuild driver/RingSeal.vcxproj /p:Configuration=Release /p:Platform=x64 /m
+
+  windows-user:
+    runs-on: windows-2022
+    steps:
+      - uses: actions/checkout@v4
+      - uses: microsoft/setup-msbuild@v2
+      - name: build service
+        run: msbuild service/RingSealSvc.vcxproj /p:Configuration=Release /p:Platform=x64 /m
+      - name: build popup
+        run: msbuild popup/RingSealPop.vcxproj /p:Configuration=Release /p:Platform=x64 /m
+      - name: build cli
+        run: msbuild cli/RingSealCli.vcxproj /p:Configuration=Release /p:Platform=x64 /m

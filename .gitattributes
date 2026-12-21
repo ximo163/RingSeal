@@ -1,0 +1,25 @@
+* text=auto
+
+# 源码一律 LF（内核/用户态编译器都接受；统一 LF 避免跨端差异）
+*.c   text eol=lf
+*.h   text eol=lf
+*.rc  text eol=lf
+*.inf text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.md  text eol=lf
+Makefile text eol=lf
+
+# Visual Studio 工程文件按惯例 CRLF（msbuild 都能读，但 VS 编辑器期望 CRLF）
+*.sln     text eol=crlf
+*.vcxproj text eol=crlf
+*.vcxproj.filters text eol=crlf
+*.manifest text eol=crlf
+
+*.png binary
+*.ico binary
+*.cat binary
+*.sys binary
+*.exe binary
+*.lib binary
+*.pdb binary

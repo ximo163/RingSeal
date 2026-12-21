@@ -1,0 +1,20 @@
+# 大需求走这一份：issue 打 pipeline:plan 标签（ximo163/RingSeal，由 ./dev.sh
+# init-repo 生成）。plan 阶段只读仓库、把需求拆成能独立跑的小 issue，
+# 不改代码、不开 PR；拆分和实现是分开的，所以这份流水线只有这一个阶段，
+# 子 issue 各自走 .orchestrator/pipeline.yaml。
+#
+# 默认全自动（2026-12-11 所有者定的跨仓标准）：拆完直接建子 issue、出生自带
+# agent:ready，watch 下一轮就接走——零人手。需要人审的仓自行改：
+#   - confirm: true    拆分评论先贴父 issue、任务停 status:needs-approval，
+#                      /agent approve 后才建（人审拆分形状的闸）
+#   - ready_label: ""  子 issue 建好不打标签，人逐张看过再打 agent:ready
+# 两个键都可以只改其一。字段说明见编排器 docs/guide/planning.md。
+version: 1
+base: main
+stages:
+  - id: plan
+    kind: plan
+    model: strong        # 符号名：要在 worker 的 AGENT_MODELS 里有映射
+    prompt: prompts/plan.md
+    max_issues: 8        # 最多拆几个
+    ready_label: agent:ready   # 子 issue 出生即带，watch 自动接走（全自动默认）

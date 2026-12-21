@@ -1,0 +1,32 @@
+# 调研流水线：/new（Telegram）和 ./dev.sh new 登记的需求走这一份（由
+# ./dev.sh init-repo 生成）。plan 阶段通读整个仓库和文档，把需求拆成
+# 规格级（spec）的子 issue——每个都写得够清楚、agent 可以直接开工——
+# 拆完机器立即建出（confirm: false，零人手）并关掉调研 issue（close: true）。
+# 与 pipeline:plan 分工：那份是人提的大需求、等人批准；这份是 /new 的零人手流。
+# plan 阶段只读仓库、不改代码、不开 PR，所以这份流水线没有验证门。
+version: 1
+base: main
+
+stages:
+  - id: plan
+    kind: plan
+    model: strong        # 符号名：要在 worker 的 AGENT_MODELS 里有映射
+    prompt: prompts/research.md
+    # 200/90m：调研要通读整个仓库和文档、再写出最多 8 份规格级子 issue
+    # 正文，比只看一个任务代码的 plan.yaml 读得宽，预算跟着放大；烧完
+    # 照样转人工（status:needs-human）。
+    max_turns: 200
+    timeout: 90m
+    max_issues: 8        # 一次最多拆几个
+    # 子 issue 生而带 ready：这是零人手流，watch 下一轮按依赖顺序接走实现。
+    ready_label: "agent:ready"
+    # LABELS: 行除 pipeline: 标签外还允许带哪些标签（比如 priority:0）。
+    # TODO: 按这个仓的路由口径填；空列表 = LABELS: 行只许带 pipeline: 标签
+    allowed_labels: []
+    confirm: false       # 拆完立即建子 issue，不等人批
+    # 子 issue 建成后机器自动关掉调研 issue；想让所有者等子任务全部完成、
+    # 验收整个需求后再亲手关，删掉这一行即可（默认 false：调研 issue 以
+    # status:passed 结束、保持打开）。
+    close: true
+    # attempts/escalate 写不得：plan 阶段永远走默认尝试次数、没有换模型的
+    # 通道，写上这两个键校验会把整份文件当配置错误拒掉。

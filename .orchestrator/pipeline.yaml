@@ -1,0 +1,73 @@
+# ximo163/RingSeal 的默认流水线，由 ./dev.sh init-repo 生成后按 C 语言适配
+# （原 stack: go 的构建/格式/缓存面全部移除——理由见下方 ci 与 suites 注释）。
+#
+# 产品形态：Windows 内核权限管控工具（C 语言）：内核驱动（minifilter + WFP）
+# + 用户态服务 + 弹框 + CLI。跨内核/用户态的契约头与便携核心在 common/，
+# tests/ 锁它的语义。
+#
+# 编译验证面（关键决策，2026-12-21 与所有者确认方向）：
+#   - 容器（agent 与 verify）跑的是编排器基础镜像：Debian，无 gcc/MSVC/WDK，
+#     也不可能装 WDK（Windows-only）——本仓**不在容器里编译**；
+#   - 仓是 public，GitHub Actions 免费（公开仓 CI 是真的）：
+#     ubuntu-tests（gcc，便携核心测试）、windows-driver（WDK 编驱动）、
+#     windows-user（v143 编用户态三件）三个 job 就是编译门；
+#   - 因此 implement 的 verify 只留 blobs（体积门：任务新增 >10MB 构建产物
+#     即红，基础镜像就能跑），required_checks 写上三个 job 名——
+#     每个 attempt 开 PR 后由 GitHub CI 把关，红了把日志尾巴带回给 agent。
+#   - 不建 agent_dockerfile 派生镜像：它能加的只有 gcc（只覆盖 ubuntu-tests
+#     的真子集），WDK/MSVC 永远只能 GitHub runner 跑——为真子集建派生镜像不值。
+version: 1
+base: main
+
+# agent 不能改的路径。.orchestrator/、.claude/、.mcp.json 永远受保护，不用写。
+protected:
+  - .github/            # 工作流（CI 编译门）的改动由人来做
+  - CLAUDE.md           # 给所有 agent 的说明：人填好、人来改
+  # 注意：common/（契约层）与 tests/ 刻意【不】protect——feature 任务要扩
+  # 契约头、补测试。契约变更的把关交给审核提示词（超出 issue 授权即驳回），
+  # 每个任务当前都停人工合并位（无 merge 阶段），合并前人再过一眼。
+
+# 三个 job 名与 .github/workflows/ci.yml 里的 job id 一一对应（等的是 job 的
+# id，不是 workflow 名）。每个 attempt 开出 PR 后等这三个绿了才算过。
+required_checks: [ubuntu-tests, windows-driver, windows-user]
+
+# 没有可缓存的东西（无模块下载；容器无编译器）也没有格式化工具（无
+# clang-format）——cache 与 format 两个键整个删掉，不是留空。
+
+suites:
+  # blobs：体积门——本任务新增的文件任何一个超过 10 MB 即红。只看新增
+  # （--diff-filter=A、对 merge-base 而不是移动的 base 头）：编译产物本来
+  # 就不属于仓内。这里是容器里唯一跑的检查。
+  blobs:
+    timeout: 2m
+    cmd: >
+      mb=$(git merge-base "refs/remotes/origin/$BASE" HEAD) || { echo "cannot compute the merge-base with origin/$BASE — the gate cannot tell what the task added"; exit 1; };
+      bad=0;
+      while IFS= read -r -d '' f; do
+      s=$(stat -c %s "$f" 2>/dev/null || echo 0);
+      case "$s" in ""|*[!0-9]*) s=0 ;; esac;
+      if [ "$s" -gt 10485760 ]; then
+      echo "$f is $s bytes — a build artifact over 10 MB the task added; build artifacts belong outside the repository";
+      bad=1;
+      fi;
+      done < <(git diff --name-only -z --diff-filter=A "$mb" HEAD);
+      exit "$bad"
+
+stages:
+  - id: implement
+    kind: agent
+    model: strong                 # 符号名：要在 worker 的 AGENT_MODELS 里有映射
+    prompt: prompts/implement.md  # 每个阶段的提示词，已按本仓裁剪
+    max_turns: 80
+    timeout: 45m
+    verify: [blobs]               # 容器里唯一可跑的检查；编译由 PR 的 CI 三 job 把关
+    ci: true                      # 开 PR 并等 required_checks（三个 job）
+    attempts: 3
+  - id: review
+    kind: review
+    model: judge                  # 审核尽量用和实现不同的模型
+    prompt: prompts/review.md     # 已按本仓裁剪：内核 C 的硬约束列为驳回条款
+    max_rejects: 3
+    on_reject: implement          # 驳回的理由回到 implement 重做
+  # 不加 merge 阶段（起步形状）：全部 PR 停人工合并位，由人审合；
+  # 跑顺几期后按 onboarding 第 5 步的形状再加（allowed_paths 放行五组件目录）。

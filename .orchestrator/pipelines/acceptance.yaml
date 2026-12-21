@@ -1,0 +1,37 @@
+# 验收审计流水线：拆分终单（TITLE「需求验收审计（拆自 #<伞号>）」、LABELS 带
+# pipeline:acceptance）走这一份（由 ./dev.sh init-repo 生成）。拆分的每张子
+# issue 只管自己那片，整张需求谁来对账？终单：它被依赖闸扣到全部实现片关闭
+# （PR 都合进 main）才放行，然后 audit 阶段只读仓库，把需求原句逐条与仓内
+# 产物对账，漏点立成新 issue——实现级缺口带 agent:ready + source:omission
+# 出生，产品级缺口带 needs-owner + source:omission 进所有者的裁决队列。
+# 审计只立账、不改产品代码（缺口的修复走它立的子 issue，不走本单），所以
+# 这份流水线没有验证门、不开 PR：要验的代码审计一行不写。
+# 与 research.yaml 的关系：那份把需求拆开，这份在拆分的另一头收账——
+# 不配这一份，第一个终单会被默认流水线当实现任务接走（又一个 #19）。
+version: 1
+base: main
+
+stages:
+  - id: audit
+    kind: plan
+    model: strong        # 符号名：要在 worker 的 AGENT_MODELS 里有映射
+    prompt: prompts/acceptance.md
+    # 200/2h：审计要把整个仓库对着需求原句逐条读一遍，和调研一样读得宽；
+    # timeout 照所有者 2026-12-13 的定规写 2h（没有更快的网关，时钟不能当墙）。
+    # 烧完照样转人工（status:needs-human）。
+    max_turns: 200
+    timeout: 2h
+    max_issues: 8        # 一次审计最多立几张账：1 张验收报告 + 每类根因一张缺口单
+    # 不写 ready_label（保持空）：审计的立账分两族——实现级缺口带 agent:ready
+    # 出生，产品级缺口进所有者的裁决队列（needs-owner）——一张统一的 ready
+    # 标签会把第二族也涂成可开工，watch 会把产品决策当实现任务接走。每张子单
+    # 该带什么标签是审计提示词按族逐单写进 LABELS: 行的事，不是阶段的统一件。
+    # LABELS: 行除 pipeline: 标签外允许带的两族标签对：source:omission 是
+    # 溯源标签（本单的对账产出，区别于人工直提），agent:ready / needs-owner
+    # 按族各配一张。缺一个，审计的 LABELS: 行就会让整份计划当格式错误拒掉。
+    allowed_labels: ["agent:ready", "needs-owner", "source:omission"]
+    confirm: false       # 立账即审计的答案，立即建出不等人批：加人闸等于重建本单要消灭的验收空转
+    close: false         # 终单结束 status:passed 不自动关：审计报告是伞验收的前读物，终单由所有者亲手关
+    # attempts/escalate/suites/preflight 写不得：plan 阶段永远走默认尝试次数
+    # （写上前两个键校验会把整份文件当配置错误拒掉），审计不改代码、无码可验，
+    # 后两个键在它身上没有意义。

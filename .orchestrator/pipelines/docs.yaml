@@ -1,0 +1,31 @@
+# 只改文档的任务：issue 打 pipeline:docs 标签走这一份（ximo163/RingSeal，由
+# ./dev.sh init-repo 生成）。文档改动没有失败测试可写，所以是一个写手加一个审；
+# 代码改动走 .orchestrator/pipeline.yaml。
+version: 1
+base: main
+
+# 这份流水线只许改文档：代码和配置都保护起来。
+protected:
+  - .github/
+  - CLAUDE.md
+  # TODO: 把代码和配置也加进来（比如 internal/、src/、*.go、部署配置……），
+  # 只留文档的路径给 agent
+
+# 这个仓库没有 GitHub Actions 工作流（init-repo 查过 API），所以写空列表：
+# 开完 PR 不等任何 CI job，verify 是唯一的验证门。
+required_checks: []
+
+stages:
+  - id: write-docs
+    kind: agent
+    model: cheap            # 符号名：要在 worker 的 AGENT_MODELS 里有映射
+    prompt: prompts/docs.md
+    max_turns: 60
+    ci: true                # 文档的 PR 也从这里开出来
+    attempts: 3
+  - id: review-docs
+    kind: review
+    model: judge            # 审核尽量用和写作不同的模型
+    prompt: prompts/review-docs.md
+    max_rejects: 3
+    on_reject: write-docs   # 驳回的理由回到写手

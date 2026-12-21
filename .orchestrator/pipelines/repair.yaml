@@ -1,0 +1,84 @@
+# ximo163/RingSeal 的修复流水线（pipeline:repair），由 ./dev.sh init-repo 生成。
+# 自动诊断（diagnose.yaml 那一族，默认不进起步集、由人后补接线）判
+# {"verdict":"file-fix","pipeline":"repair","files":[…]} 时，修复 issue 打 agent:ready +
+# pipeline:repair 走这一份：诊断报告是修复 issue 的正文（spec），implement 照它
+# 动手，review 审核「是否恰好是报告点名的方案」，merge 按自己的白名单决定自动
+# 合并还是停人工合并位。真正修不了的仍走原路：.orchestrator/、.claude/、.mcp.json
+# 是编排器内置的 AlwaysProtected，任何流水线都开不了写面——落点在那里的
+# FILE-FIX 由编排器的写面对照自动落 needs-owner 递人工。
+#
+# 这份模板照 openfl-farm 的参照实现（.orchestrator/pipelines/repair.yaml，
+# 2026-12-06 落地）写，它的四条设计下面都有注释——它们看着像可裁剪的配置，
+# 裁掉任何一条修复通道都不再成立：
+#   1. implement 的写面只开合同层 + 引用其数值的文档（TODO 标注，按仓填）；
+#   2. merge 的白名单故意不含合同层——可写、不可自动落地；
+#   3. 没有 suites、没有 preflight：修复流水线不能死在它要修的闸上；
+#   4. merge 的规模上限收紧成外科手术保险丝（200 行 / 10 文件）。
+# 本流水线只是流水线和提示词：诊断提示词不写 FILE-FIX 路由它，它就零效果
+# （惰性无害）——开不开自动诊断是另一笔接线的事。
+version: 1
+base: main              # TODO: 主分支不叫 main 就改成实际名字
+
+# 这个仓库没有 GitHub Actions 工作流（init-repo 查过 API），所以写空列表：
+# 修复的 PR 开出来不等任何 CI job。没有了「PR 自己的 CI」这道真验针，修复的
+# 把关只剩 review 和人工合并位——合同层的修复本来就恒停人工（见 merge 的
+# 注释），这与「不在容器里复刻验证」的设计一致。
+required_checks: []
+
+# 上限类调整（resources、行数/文件数）按所有者定规同仓各 yml 一起同步：
+# 起步 pipeline.yaml 不写 resources（用 worker 默认），这份也不写；哪天给
+# pipeline.yaml 写了，同一天把同样的值抄进这里和仓里的其它流水线。
+#
+# 不写 protected：写面已经是白名单（implement 的 allowed_paths），白名单接不住
+# 的本来就写不了。.github/ 这类在其它流水线里受保护的路径，正是本流水线收进来
+# 的写面——两条清单的分工因此不同：别线「受保护、不可写」，本线「可写、不可
+# 自动落地」。
+
+stages:
+  - id: implement
+    kind: agent
+    model: strong                 # 符号名：要在 worker 的 AGENT_MODELS 里有映射
+    prompt: prompts/repair.md
+    # 设计一：写面只开合同层 + 引用其数值的文档。
+    # TODO: 按仓填这两条——openfl-farm 的合同层是 .github/（CI 工作流）+
+    # handbook/（引用工作流数值的手册行）；这个仓的合同层是什么，照接入标准
+    # （编排器文档 docs/guide/watch.md 自动诊断节）的口径填。
+    # 修复不动源码、测试和规格——那些归默认流水线和各自的专用流水线，
+    # 本线只收「其它流水线的写面都接不住」的合同层落点。
+    allowed_paths: [".github/", "handbook/"]
+    # 设计三：没有 suites、没有 preflight（与 diagnose.yaml 同一条「不死于它修的
+    # 闸」原则）——修复对象可能正是 main 的红检查本身（CI 工作流坏了，任何
+    # preflight 先死），修复流水线不能死在它要修的闸上。真验针是 PR 自己的 CI：
+    # 有 CI 的仓在上面 required_checks 里等它；容器里没有能本地跑 CI 工作流的
+    # 东西，不烧 attempts 于复刻验证。
+    ci: true                      # 只有 ci: true 的阶段会开 PR：merge 合的就是它开的
+    max_turns: 160
+    timeout: 60m
+    attempts: 3
+    # 参照实现还带 escalate（失败后换更强的模型），但写的是它自己的符号名
+    # strong2/judge2——新仓的 AGENT_MODELS 只映射 strong 和 judge，写上未映射的
+    # 名字，第一个修复任务就会在启动时停下。要升级通道，先在 AGENT_MODELS 里
+    # 配好符号名再来加。
+  - id: review
+    kind: review
+    model: judge                  # 审核尽量用和实现不同的模型
+    prompt: prompts/review-repair.md
+    max_turns: 120
+    timeout: 60m
+    max_rejects: 3
+    on_reject: implement          # 驳回的理由回到 implement 重做
+  - id: merge
+    kind: merge
+    method: squash
+    # 设计二：合并白名单故意不含合同层（TODO: 与 implement 的写面同步按仓填）——
+    # 合同层（验收标准本体）的修复恒停人工合并位，人审过才落地；自动合并的只有
+    # 纯文档修复（合同层不动、只改引用数值的行）。写「故意」是因为这看着像漏配：
+    # 它不是漏，是本流水线与别线的分工——别线「合同层受保护、agent 不可写」，
+    # 本线「可写、不可自动落地」。
+    allowed_paths: ["handbook/"]
+    require_distinct_reviewer: false
+    # 设计四：修复必须是外科手术——超过这个规模的合同层改动说明修复夹带或方向
+    # 不对（修复的验收标准是「恰好是诊断点名的方案」，不是行数），停人工合并位
+    # 由人看。这两个数照抄参照实现，是保险丝不是配额，别当默认值随手放大。
+    max_changed_lines: 200
+    max_changed_files: 10
