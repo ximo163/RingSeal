@@ -25,7 +25,17 @@ Windows 内核级权限管控工具（RingSeal，纯 C）。五个组件 + 一�
 
 ## 怎么编译和测试
 
-**本仓库不在容器/本地编译——编译验证面就是 GitHub CI（ci.yml 三个 job）：**
+编译验证面有两道：**容器快速反馈**（派生镜像）+ **GitHub CI**（验收权威）。
+
+agent 与 verify 容器跑派生镜像（`.orchestrator/agent.Dockerfile`：gcc/make + mingw-w64）：
+
+| 改了什么 | 容器里的自查命令 | 语义 |
+|---|---|---|
+| `common/`、`tests/` | `make -C tests` | verify 硬门（与 CI 的 ubuntu-tests 同一命令） |
+| `service/`、`popup/`、`cli/` | `x86_64-w64-mingw32-gcc -fsyntax-only -std=c11 -Icommon -Wall <file>` | 快速语法自查，非权威（mingw 头与 MSVC 有细微差） |
+| `driver/` | 无——WDK 只存在于 Windows，容器编不了 | 只能等 GitHub CI |
+
+GitHub CI（`.github/workflows/ci.yml`，验收权威）：
 
 | job | 内容 |
 |---|---|
@@ -33,9 +43,7 @@ Windows 内核级权限管控工具（RingSeal，纯 C）。五个组件 + 一�
 | `windows-driver` | MSBuild `driver/RingSeal.vcxproj`（windows-2022 runner，WDK 工具集，x64 Release） |
 | `windows-user` | MSBuild `service/`、`popup/`、`cli/` 三个 vcxproj（v143，x64 Release） |
 
-agent 的容器（Debian）没有 gcc/MSVC/WDK，也没有任何本仓的构建入口——
-收尾靠 issue 的自查清单，红反馈由 CI 日志带回。改工程文件（vcxproj/Makefile）
-与改 C 源文件同权重：工程文件坏了，CI 就是编不过。
+改工程文件（vcxproj/Makefile）与改 C 源文件同权重：工程文件坏了，CI 就是编不过。
 
 ## 代码生成
 

@@ -1,23 +1,32 @@
-# ximo163/RingSeal 的默认流水线，由 ./dev.sh init-repo 生成后按 C 语言适配
-# （原 stack: go 的构建/格式/缓存面全部移除——理由见下方 ci 与 suites 注释）。
+# ximo163/RingSeal 的默认流水线，由 ./dev.sh init-repo 生成后按 C 语言适配。
 #
 # 产品形态：Windows 内核权限管控工具（C 语言）：内核驱动（minifilter + WFP）
 # + 用户态服务 + 弹框 + CLI。跨内核/用户态的契约头与便携核心在 common/，
 # tests/ 锁它的语义。
 #
-# 编译验证面（关键决策，2026-12-21 与所有者确认方向）：
-#   - 容器（agent 与 verify）跑的是编排器基础镜像：Debian，无 gcc/MSVC/WDK，
-#     也不可能装 WDK（Windows-only）——本仓**不在容器里编译**；
-#   - 仓是 public，GitHub Actions 免费（公开仓 CI 是真的）：
-#     ubuntu-tests（gcc，便携核心测试）、windows-driver（WDK 编驱动）、
-#     windows-user（v143 编用户态三件）三个 job 就是编译门；
-#   - 因此 implement 的 verify 只留 blobs（体积门：任务新增 >10MB 构建产物
-#     即红，基础镜像就能跑），required_checks 写上三个 job 名——
-#     每个 attempt 开 PR 后由 GitHub CI 把关，红了把日志尾巴带回给 agent。
-#   - 不建 agent_dockerfile 派生镜像：它能加的只有 gcc（只覆盖 ubuntu-tests
-#     的真子集），WDK/MSVC 永远只能 GitHub runner 跑——为真子集建派生镜像不值。
+# 编译验证面有两道：
+#   1. 容器快速反馈（派生镜像，owner 2026-12-21 指示补上——避免低级语法错也
+#      要等一轮 GitHub CI）：agent 与 verify 容器跑 agent.Dockerfile 派生的
+#      镜像（gcc/make + mingw-w64）。verify 的 tests suite = make -C tests，
+#      与 CI 的 ubuntu-tests 同一命令——便携核心的语法错/测试红在容器里就
+#      拦下。用户态组件的快速语法自查工具见 CLAUDE.md（mingw -fsyntax-only，
+#      非权威）。覆盖边界：驱动（driver/）容器里永远编不了——WDK 只存在于
+#      Windows，只能等 CI。
+#   2. GitHub CI（公开仓免费）：required_checks 三 job。windows-driver /
+#      windows-user 的 MSVC 编译只有这里能把关；attempt 开 PR 后等三个绿。
+#   blobs 体积门照旧在 verify（容器里最便宜的拦截）。
+#
+# preflight 暂不开：tests suite 进 verify 后，preflight 会先在 base 分支上跑
+# make -C tests——建 tests/ 的 #1 合并前 main 上没有它，开了就把第一个任务
+# 自己挡死在起跑线。#1 合并、main 转绿后再把 preflight: [tests] 加回来
+# （受保护路径，手工改）。
 version: 1
 base: main
+
+# 派生镜像：gcc/make/mingw 的安装清单在 agent.Dockerfile（受保护，agent 改不了
+# 自己运行的镜像）。docs/plan/research 等不编译的路由不写这个键——那些容器
+# 跑基础镜像即可，不为不需要的工具构建大镜像。
+agent_dockerfile: agent.Dockerfile
 
 # agent 不能改的路径。.orchestrator/、.claude/、.mcp.json 永远受保护，不用写。
 protected:
@@ -31,13 +40,16 @@ protected:
 # id，不是 workflow 名）。每个 attempt 开出 PR 后等这三个绿了才算过。
 required_checks: [ubuntu-tests, windows-driver, windows-user]
 
-# 没有可缓存的东西（无模块下载；容器无编译器）也没有格式化工具（无
-# clang-format）——cache 与 format 两个键整个删掉，不是留空。
-
 suites:
+  # 便携核心：与 CI ubuntu-tests 同一命令（零分歧）。#1 落地前 main 上没有
+  # tests/——依赖闸保证先跑 #1，verify 对着它自己的分支跑，此 suite 对它同样
+  # 成立。
+  tests:
+    timeout: 5m
+    cmd: "make -C tests"
   # blobs：体积门——本任务新增的文件任何一个超过 10 MB 即红。只看新增
   # （--diff-filter=A、对 merge-base 而不是移动的 base 头）：编译产物本来
-  # 就不属于仓内。这里是容器里唯一跑的检查。
+  # 就不属于仓内。
   blobs:
     timeout: 2m
     cmd: >
@@ -60,7 +72,7 @@ stages:
     prompt: prompts/implement.md  # 每个阶段的提示词，已按本仓裁剪
     max_turns: 80
     timeout: 45m
-    verify: [blobs]               # 容器里唯一可跑的检查；编译由 PR 的 CI 三 job 把关
+    verify: [blobs, tests]        # blobs 先（最便宜的拦截），便携核心紧跟
     ci: true                      # 开 PR 并等 required_checks（三个 job）
     attempts: 3
   - id: review

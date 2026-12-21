@@ -1,14 +1,21 @@
 # 给老代码补现状测试的任务：issue 打 pipeline:tests 标签走这一份（ximo163/RingSeal，
-# 由 ./dev.sh init-repo 生成后按 C 语言适配）。只加测试、不改代码。
+# 由 ./dev.sh init-repo 生成后按 C 语言适配）。只加测试、不改代码：write-tests 的
+# allowed_paths 在每次尝试提交后就拦住越界的改动；已有的测试不许改（append_only）。
 #
-# 与默认流水线同理（见 .orchestrator/pipeline.yaml 头注）：容器里没有 gcc，
-# 测试跑不进去——写-tests 的验证门是 PR 的 GitHub CI（ubuntu-tests job：
-# make -C tests），required_checks 等它。allowed_paths 在提交后即拦越界改动。
+# 派生镜像（agent_dockerfile，与默认流水线共用同一份 agent.Dockerfile）：
+# 容器里有 gcc/make——test suite 挂进 verify，新测试必须在现有代码上全部通过
+# （expect: pass，现状测试断言的是代码今天的行为）；与 CI 的 ubuntu-tests
+# 同一命令，容器过了 CI 也过。
 version: 1
 base: main
 
-# 与 ci.yml 的 job id 一致：新测试必须在现有代码上全部通过。
+agent_dockerfile: agent.Dockerfile
+
+# 与 ci.yml 的 job id 一致。
 required_checks: [ubuntu-tests]
+
+suites:
+  test: { cmd: "make -C tests", timeout: 5m }
 
 stages:
   - id: write-tests
@@ -18,10 +25,9 @@ stages:
     max_turns: 80
     allowed_paths:                # 只能新增测试和测试数据，改别的都算越界
       - "tests/"
-      - "tests/testdata/"
     append_only:                  # 已有的测试不能改、不能删：不许靠改旧测试凑数
       - "tests/*.c"
-    # 无 suites：容器无编译器，测试过不过由 ubuntu-tests job 判。
+    verify: [{ suite: test, expect: pass }]   # 新测试必须在现有代码上通过
     ci: true                      # 测试的 PR 从这里开出来，等 required_checks
     attempts: 3
   - id: review-tests

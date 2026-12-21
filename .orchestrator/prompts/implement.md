@@ -2,12 +2,16 @@
 
 - 本仓是 **C 语言**（Windows 内核驱动 + 用户态组件）。组件边界、目录、
   硬约束（内核态禁 CRT 等）都在 CLAUDE.md「项目结构」「约定」两节——先读再写。
-- **本地容器没有 C 编译器**（Debian 基础镜像，无 gcc/MSVC/WDK）：不要在容器里
-  尝试编译，也找不到编译命令。编译验证由 PR 的 GitHub CI 把关（ci.yml 三个
-  job：ubuntu-tests / windows-driver / windows-user）。收尾前把 issue「怎么算
-  做完」的自查清单过一遍；attempt 失败会带回 CI 日志，照它修。
+- **容器里的编译反馈面**（派生镜像带 gcc/make/mingw）——收尾前自查，别把低级错
+  留给 CI：
+  - 改了 common/ 或 tests/：`make -C tests` 是 verify 硬门，红了自己当场修；
+  - 改了 service/、popup/、cli/：对每个改动的 .c 跑
+    `x86_64-w64-mingw32-gcc -fsyntax-only -std=c11 -Icommon -Wall <file>`
+    做快速语法自查（非权威：mingw 头与 MSVC 有细微差，验收仍是 windows-user job）；
+  - 改了 driver/：容器里编不了（WDK 只在 Windows CI）——按 CLAUDE.md 约定写，
+    编译红由 attempt 的 CI 日志带回，照它修。
 - 便携核心（common/）的语义由 tests/ 锁住：改 common/ 必须同一改动补/改
-  tests/ 的测试，`make -C tests` 在 ubuntu-tests job 上全绿才算完。
+  tests/ 的测试，`make -C tests` 全绿才算完。
 - 跨内核/用户态的契约（common/RsProto.h 的消息结构）：issue 没授权就别动；
   授权了也只加字段、不改名、不删除、不换语义。
 - 只做 issue 要求的事：不顺手重构、不顺手改格式、不引入新依赖（WDK/Win32
