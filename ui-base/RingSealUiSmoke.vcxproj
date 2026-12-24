@@ -36,33 +36,126 @@
   <ImportGroup Label="PropertySheets" Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" />
   </ImportGroup>
+  <!--
+    ui-base 冒烟工程（issue #11 验收面）——vendored 源码的直接消费者：
+    Dear ImGui v1.93.1 核心 + win32/dx11 后端 + freetype 胶水、FreeType
+    VER-2-13-3 最小集（TTF/OTF 光栅化），全部从源码编译进本工程。
+    popup/gui（#9/#10）复用同一编译单清单时照抄本文件的 ItemDefinitionGroup
+    与 vendored ItemGroup 段——若有第三个消费者再考虑抽 props。
+    include 路径语义：
+      ..\third_party\imgui          — imgui.h/imconfig.h/backends 直接以
+                                      "backends/imgui_impl_dx11.h" 形式引用
+      ..\third_party\imgui\misc\freetype — imgui_freetype.h
+      ..\third_party\freetype\include    — ft2build.h / freetype/
+      ..\third_party\freetype\include\freetype\config 实际上由 ft2build 解析，
+                                      无需单独挂。
+    FT2_BUILD_LIBRARY 是 freetype 从源码编译进使用方工程时的标准定义
+    （freetype 文档 docs/CUSTOMIZE 与 builds/windows/vc2010 工程同款）。
+  -->
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
       <WarningLevel>Level4</WarningLevel>
       <LanguageStandard>stdcpp17</LanguageStandard>
-      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);..\common</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;NDEBUG;FT2_BUILD_LIBRARY;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);.;..\common;..\third_party\imgui;..\third_party\imgui\backends;..\third_party\imgui\misc\freetype;..\third_party\freetype\include;..\third_party\fontawesome</AdditionalIncludeDirectories>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <!-- vendored 第三方源警告面不归我们管：C4267/C4244/size_t→int 一类在
+           imgui/freetype 里是常态，Level4 下会刷屏。用外部头警告分级
+           不如直接对 vendored 文件降 WarningLevel（见下方 per-file 覆盖）。-->
+      <DisableSpecificWarnings>4267;4244;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
+      <AdditionalDependencies>d3d11.lib;dxgi.lib;d3dcompiler.lib;imm32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <PostBuildEvent>
+      <Command>xcopy /Y /D /I "$(SolutionDir)..\third_party\fontawesome\fa-solid-900.ttf" "$(OutDir)fonts\" &amp;&amp; echo icon font staged</Command>
+      <Message>stage FontAwesome icon font next to exe</Message>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <WarningLevel>Level4</WarningLevel>
       <LanguageStandard>stdcpp17</LanguageStandard>
-      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);..\common</AdditionalIncludeDirectories>
+      <PreprocessorDefinitions>WIN32;_WINDOWS;_DEBUG;FT2_BUILD_LIBRARY;_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);.;..\common;..\third_party\imgui;..\third_party\imgui\backends;..\third_party\imgui\misc\freetype;..\third_party\freetype\include;..\third_party\fontawesome</AdditionalIncludeDirectories>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <DisableSpecificWarnings>4267;4244;%(DisableSpecificWarnings)</DisableSpecificWarnings>
     </ClCompile>
     <Link>
       <SubSystem>Windows</SubSystem>
+      <AdditionalDependencies>d3d11.lib;dxgi.lib;d3dcompiler.lib;imm32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
+    <PostBuildEvent>
+      <Command>xcopy /Y /D /I "$(SolutionDir)..\third_party\fontawesome\fa-solid-900.ttf" "$(OutDir)fonts\" &amp;&amp; echo icon font staged</Command>
+      <Message>stage FontAwesome icon font next to exe</Message>
+    </PostBuildEvent>
   </ItemDefinitionGroup>
+  <!-- ================= ui-base 自身源 ================= -->
   <ItemGroup>
     <ClCompile Include="main.cpp" />
+    <ClCompile Include="RsApp.cpp" />
+    <ClCompile Include="RsFont.cpp" />
+    <ClCompile Include="RsTheme.cpp" />
+    <ClCompile Include="RsDraw.cpp" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="RsApp.h" />
+    <ClInclude Include="RsFont.h" />
+    <ClInclude Include="RsTheme.h" />
+    <ClInclude Include="RsDraw.h" />
     <ClInclude Include="..\common\RsProto.h" />
+  </ItemGroup>
+  <!-- ================= Dear ImGui v1.93.1（vendored） ================= -->
+  <ItemGroup>
+    <ClCompile Include="..\third_party\imgui\imgui.cpp" />
+    <ClCompile Include="..\third_party\imgui\imgui_draw.cpp" />
+    <ClCompile Include="..\third_party\imgui\imgui_tables.cpp" />
+    <ClCompile Include="..\third_party\imgui\imgui_widgets.cpp" />
+    <ClCompile Include="..\third_party\imgui\imgui_demo.cpp" />
+    <ClCompile Include="..\third_party\imgui\backends\imgui_impl_win32.cpp" />
+    <ClCompile Include="..\third_party\imgui\backends\imgui_impl_dx11.cpp" />
+    <ClCompile Include="..\third_party\imgui\misc\freetype\imgui_freetype.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\third_party\imgui\imgui.h" />
+    <ClInclude Include="..\third_party\imgui\imconfig.h" />
+    <ClInclude Include="..\third_party\imgui\imgui_internal.h" />
+    <ClInclude Include="..\third_party\imgui\imstb_rectpack.h" />
+    <ClInclude Include="..\third_party\imgui\imstb_textedit.h" />
+    <ClInclude Include="..\third_party\imgui\imstb_truetype.h" />
+    <ClInclude Include="..\third_party\imgui\backends\imgui_impl_win32.h" />
+    <ClInclude Include="..\third_party\imgui\backends\imgui_impl_dx11.h" />
+    <ClInclude Include="..\third_party\imgui\misc\freetype\imgui_freetype.h" />
+  </ItemGroup>
+  <!-- ================= FreeType VER-2-13-3 最小集（vendored） =================
+       与 third_party/freetype/include/freetype/config/ftmodule.h 的模块表
+       一一对应：autofit/base/cff/gzip/psaux/pshinter/psnames/sfnt/smooth/
+       truetype。升级 freetype 时两段必须同步核对。 -->
+  <ItemGroup>
+    <ClCompile Include="..\third_party\freetype\src\autofit\autofit.c" />
+    <ClCompile Include="..\third_party\freetype\src\base\ftbase.c" />
+    <ClCompile Include="..\third_party\freetype\src\base\ftbbox.c" />
+    <ClCompile Include="..\third_party\freetype\src\base\ftbitmap.c" />
+    <ClCompile Include="..\third_party\freetype\src\base\ftdebug.c" />
+    <ClCompile Include="..\third_party\freetype\src\base\ftglyph.c" />
+    <ClCompile Include="..\third_party\freetype\src\base\ftinit.c" />
+    <ClCompile Include="..\third_party\freetype\src\base\ftstroke.c" />
+    <ClCompile Include="..\third_party\freetype\src\base\ftsynth.c" />
+    <ClCompile Include="..\third_party\freetype\src\base\ftsystem.c" />
+    <ClCompile Include="..\third_party\freetype\src\cff\cff.c" />
+    <ClCompile Include="..\third_party\freetype\src\gzip\ftgzip.c" />
+    <ClCompile Include="..\third_party\freetype\src\psaux\psaux.c" />
+    <ClCompile Include="..\third_party\freetype\src\pshinter\pshinter.c" />
+    <ClCompile Include="..\third_party\freetype\src\psnames\psmodule.c" />
+    <ClCompile Include="..\third_party\freetype\src\sfnt\sfnt.c" />
+    <ClCompile Include="..\third_party\freetype\src\smooth\smooth.c" />
+    <ClCompile Include="..\third_party\freetype\src\truetype\truetype.c" />
+  </ItemGroup>
+  <!-- ================= FontAwesome 6.7.2（vendored 资产） ================= -->
+  <ItemGroup>
+    <ClInclude Include="..\third_party\fontawesome\IconsFontAwesome6.h" />
+    <None Include="..\third_party\fontawesome\fa-solid-900.ttf" />
   </ItemGroup>
   <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
 </Project>
