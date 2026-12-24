@@ -9,6 +9,7 @@
 #include "RsApp.h"
 
 #include <d3d11.h>
+#include <cstdio> /* _snwprintf_s 的 MSVC 声明在 <cstdio>（同 RsFont.cpp） */
 
 #include "imgui.h"
 #include "backends/imgui_impl_win32.h"
@@ -191,14 +192,15 @@ int RsApp::Run(const Desc& desc_in)
     if (RegisterClassExW(&wc) == 0)
         return 3;
 
-    DWORD style = desc.resizable ? WS_OVERLAPPEDWINDOW
-                                 : (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX);
+    /* Win32 窗口样式位（命名为 wnd_style：style 留给 ImGuiStyle，见下方） */
+    DWORD wnd_style = desc.resizable ? WS_OVERLAPPEDWINDOW
+                                     : (WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX);
     DWORD ex_style = 0;
 
     int w = (int)(desc.width * dpi_scale);
     int h = (int)(desc.height * dpi_scale);
     RECT wr = { 0, 0, w, h };
-    AdjustWindowRectEx(&wr, style, FALSE, ex_style);
+    AdjustWindowRectEx(&wr, wnd_style, FALSE, ex_style);
     w = wr.right - wr.left;
     h = wr.bottom - wr.top;
 
@@ -211,7 +213,7 @@ int RsApp::Run(const Desc& desc_in)
         y = (sh - h) / 2;
     }
 
-    g_app.hwnd = CreateWindowExW(ex_style, wc.lpszClassName, desc.title, style,
+    g_app.hwnd = CreateWindowExW(ex_style, wc.lpszClassName, desc.title, wnd_style,
                                  x, y, w, h, nullptr, nullptr, g_app.hinst, nullptr);
     if (g_app.hwnd == nullptr)
     {

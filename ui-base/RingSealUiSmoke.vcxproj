@@ -69,7 +69,12 @@
       <AdditionalDependencies>d3d11.lib;dxgi.lib;d3dcompiler.lib;imm32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PostBuildEvent>
-      <Command>xcopy /Y /D /I "$(SolutionDir)..\third_party\fontawesome\fa-solid-900.ttf" "$(OutDir)fonts\" &amp;&amp; echo icon font staged</Command>
+      <!-- 用 cmd 内建 copy 而非 xcopy：xcopy 对"单文件→不存在的目录"会交互
+           询问 F/D（CI 无 stdin 即挂死），且目的参数尾随 \" 会被 CRT 命令行
+           解析吞掉引号。路径全部取绝对宏（ProjectDir/TargetDir）——直接
+           msbuild 本 vcxproj（无 .sln）时 SolutionDir 展开为空，相对路径
+           依赖事件的工作目录，不可靠。 -->
+      <Command>if not exist "$(TargetDir)fonts" mkdir "$(TargetDir)fonts" &amp;&amp; copy /Y "$(ProjectDir)..\third_party\fontawesome\fa-solid-900.ttf" "$(TargetDir)fonts\fa-solid-900.ttf" &amp;&amp; echo icon font staged</Command>
       <Message>stage FontAwesome icon font next to exe</Message>
     </PostBuildEvent>
   </ItemDefinitionGroup>
@@ -87,7 +92,12 @@
       <AdditionalDependencies>d3d11.lib;dxgi.lib;d3dcompiler.lib;imm32.lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
     <PostBuildEvent>
-      <Command>xcopy /Y /D /I "$(SolutionDir)..\third_party\fontawesome\fa-solid-900.ttf" "$(OutDir)fonts\" &amp;&amp; echo icon font staged</Command>
+      <!-- 用 cmd 内建 copy 而非 xcopy：xcopy 对"单文件→不存在的目录"会交互
+           询问 F/D（CI 无 stdin 即挂死），且目的参数尾随 \" 会被 CRT 命令行
+           解析吞掉引号。路径全部取绝对宏（ProjectDir/TargetDir）——直接
+           msbuild 本 vcxproj（无 .sln）时 SolutionDir 展开为空，相对路径
+           依赖事件的工作目录，不可靠。 -->
+      <Command>if not exist "$(TargetDir)fonts" mkdir "$(TargetDir)fonts" &amp;&amp; copy /Y "$(ProjectDir)..\third_party\fontawesome\fa-solid-900.ttf" "$(TargetDir)fonts\fa-solid-900.ttf" &amp;&amp; echo icon font staged</Command>
       <Message>stage FontAwesome icon font next to exe</Message>
     </PostBuildEvent>
   </ItemDefinitionGroup>
@@ -129,9 +139,15 @@
     <ClInclude Include="..\third_party\imgui\misc\freetype\imgui_freetype.h" />
   </ItemGroup>
   <!-- ================= FreeType VER-2-13-3 最小集（vendored） =================
-       与 third_party/freetype/include/freetype/config/ftmodule.h 的模块表
-       一一对应：autofit/base/cff/gzip/psaux/pshinter/psnames/sfnt/smooth/
-       truetype。升级 freetype 时两段必须同步核对。 -->
+       两段组成，升级 freetype 时两段都必须同步核对：
+       1) 模块表——与 third_party/freetype/include/freetype/config/ftmodule.h
+          一一对应：autofit(base ftbase)/cff/gzip/psaux/pshinter/psnames/
+          sfnt/smooth/truetype；
+       2) base 辅助链接单元——不是模块表项，是跨引用的必需件：
+          ftinit(模块注册入口)、ftsystem/ftdebug(平台层)、ftbbox/ftsynth
+          (imgui_freetype 直接调用)、ftmm(FT_Set_Named_Instance——cff/
+          truetype 驱动引用)、ftglyph/ftbitmap/ftstroke(服务实现)。
+       缺任何一件在链接步暴露为 FT_* 未解析符号（mingw 全量链接可复验）。-->
   <ItemGroup>
     <ClCompile Include="..\third_party\freetype\src\autofit\autofit.c" />
     <ClCompile Include="..\third_party\freetype\src\base\ftbase.c" />
@@ -140,6 +156,7 @@
     <ClCompile Include="..\third_party\freetype\src\base\ftdebug.c" />
     <ClCompile Include="..\third_party\freetype\src\base\ftglyph.c" />
     <ClCompile Include="..\third_party\freetype\src\base\ftinit.c" />
+    <ClCompile Include="..\third_party\freetype\src\base\ftmm.c" />
     <ClCompile Include="..\third_party\freetype\src\base\ftstroke.c" />
     <ClCompile Include="..\third_party\freetype\src\base\ftsynth.c" />
     <ClCompile Include="..\third_party\freetype\src\base\ftsystem.c" />
