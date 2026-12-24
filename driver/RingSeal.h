@@ -1,0 +1,148 @@
+/*
+ * RingSeal.h — RingSeal.sys 内部声明中心。
+ *
+ * 模块前缀约定（CLAUDE.md）：内核态 K（KProcess/KRules/KLog/KComm），
+ * 用户态 Rs。driver/ 内四个模块的外部接口全部在此头声明，实现各归其 .c。
+ *
+ * 内核铁律（CLAUDE.md 与 issue #2 共用，违反即 review 驳回）：
+ *   - 禁 CRT（内存 RtlCopyMemory/RtlZeroMemory，字符串 RtlStringCch*，
+ *     分配 ExAllocatePool2 非分页 + 池标签 RS_TAG）；禁浮点；
+ *   - DISPATCH_LEVEL 可达路径禁可分页内存与等待——本驱动对象全部
+ *     非分页 + 只进 INIT/PAGE 段的代码在 IRQL 已平路径运行，各模块
+ *     不提供带 PAGE 段注解的运行期例程；
+ *   - 每条错误分支必须有清理（分配有释放、注册有解注册）。
+ */
+
+#ifndef RS_RINGSEAL_H
+#define RS_RINGSEAL_H
+
+#include <fltKernel.h>
+#include <ntstrsafe.h>
+
+#define RS_KERNEL 1
+#include "RsProto.h"
+
+/* 池标签（ExAllocatePool2 统一使用）：'SRnl' 小端即 "lnRS" 字节序 */
+#define RS_TAG 'lnRS'
+
+/* 规则走线单批解析所需的最小输入字节数：
+ * 单条 RS_WIRE_RULE 的大小 * 条数上界 RS_WIRE_RULES_MAX 之外的
+ * 任何输入都按整批 RS_WIRE_RULE 数组布局解释（见 KComm.c）。 */
+
+/* ------------------------------------------------------------------ */
+/* 运行期可配参数（RingSeal.c 在 DriverEntry 里从注册表                 */
+/* Parameters\ 子键读出；键缺失用缺省，不算错误）                        */
+/* ------------------------------------------------------------------ */
+extern ULONG  gAskTimeoutMs;   /* KCommAsk 等待服务回执的毫秒数，缺省 20000 */
+extern RS_U32 gDefaultAction;  /* 服务不可达/超时时的缺省动作，缺省 RS_ACTION_ALLOW */
+
+/* 统计计数（互锁自增；清零只发生在驱动卸载——统计面是只增的，
+ * RULES_STATS 的应答体把四项按快照读出，不要求原子一致） */
+typedef struct RS_STATS {
+    volatile LONG64 fileAsks;
+    volatile LONG64 fileBlocked;
+    volatile LONG64 netAsks;
+    volatile LONG64 netBlocked;
+} RS_STATS;
+
+extern RS_STATS gStats;
+
+/* ------------------------------------------------------------------ */
+/* KProcess — 进程映像路径表 + 系统旁路名单                             */
+/*                                                                      */
+/* PsSetCreateProcessNotifyRoutineEx 回调：进程创建时抄录映像全路径，   */
+/* 退出时摘除。查询接口 KProcessLookup 把路径拷进调用方缓冲（缓冲       */
+/* 属于调用线程，拷完即脱离表的自旋锁——「线程内立即使用」不落共享内存）。*/
+/* ------------------------------------------------------------------ */
+
+/* 注册/解注册进程通知回调（解注册对未注册状态调用安全，幂等） */
+NTSTATUS KProcessInit(void);
+void    KProcessUninit(void);
+
+/* 按 PID 查映像全路径；命中拷入 buf（NUL 终止）返回 TRUE，
+ * 未命中/缓冲不足返回 FALSE（buf 清零保证不读脏）。 */
+BOOLEAN KProcessLookup(_In_ HANDLE processId,
+                       _Out_writes_(bufChars) PWSTR buf,
+                       _In_ ULONG bufChars);
+
+/* 系统进程与自家组件旁路名单（防自锁/死锁）：命中者一切访问直接放行，
+ * 不问规则不问服务。匹配对象为映像路径的最后一段（映像名），忽略大小写。 */
+BOOLEAN RsIsSystemBypass(_In_ PCWSTR imagePath);
+
+/* ------------------------------------------------------------------ */
+/* KRules — 内核规则表：链表 + KSPIN_LOCK                               */
+/*                                                                      */
+/* 匹配语义与 common/RsRules.c 逐字一致（tests/test_match.c 是活文档）：*/
+/*   进程整串忽略大小写；目标按 flags（PREFIX 前缀 / WILDCARD "*" 通配 */
+/*   /默认整串）；kind 隔离；表内次序即优先级，首条命中即返回；无命中  */
+/*   返回 -1。                                                          */
+/* ------------------------------------------------------------------ */
+
+void KRulesInit(void);
+void KRulesUninit(void);
+
+/* 追加到表尾；serial 由服务侧带（不校验唯一性——服务是序号的唯一权威）。
+ * 表满 RS_RULE_MAX / 串超容量 / 非法 flags 返回 FALSE。
+ * 分配失败同样返回 FALSE（调用方按失败处理即可，内核不因规则入表失败
+ * 而 fail 整个驱动加载）。 */
+BOOLEAN KRulesAdd(_In_ RS_U64 serial, _In_ RS_U32 action, _In_ RS_U32 kind,
+                  _In_ PCWSTR process, _In_ PCWSTR target, _In_ RS_U32 flags);
+
+/* 按 serial 删除；找不到返回 FALSE。 */
+BOOLEAN KRulesRemove(_In_ RS_U64 serial);
+
+void    KRulesClear(void);
+ULONG   KRulesCount(void);
+
+/* 依序匹配（语义见模块头注）；无命中返回 -1，命中返回 action。 */
+LONG KRulesMatch(_In_ RS_U32 kind, _In_ PCWSTR process, _In_ PCWSTR target);
+
+/* 把弹框六决策翻成常驻规则（*_ONCE 不落规则返回 FALSE）：
+ *   ALLOW_ALL/BLOCK_ALL → process 精确 + target "*" + WILDCARD
+ *   ALLOW_TARGET/BLOCK_TARGET → process 精确 + target 精确（flags=0）
+ * kind 是待决上下文（文件/联网），调用方带入；out 缓冲由调用方提供；
+ * 翻译成功返回 TRUE（调用方再走 KRulesAdd 入表）。 */
+BOOLEAN KRuleFromDecision(_In_ RS_U32 decision, _In_ RS_U32 kind,
+                          _In_ PCWSTR process, _In_ PCWSTR target,
+                          _Out_ RS_U32 *action, _Out_ RS_U32 *flags,
+                          _Out_writes_(RS_PROCESS_MAX) PWSTR outProcess,
+                          _Out_writes_(RS_TARGET_MAX) PWSTR outTarget);
+
+/* ------------------------------------------------------------------ */
+/* KLog — 日志环形缓冲（1024 条 RS_KERNEL_LOG，非分页）+ KSPIN_LOCK      */
+/*                                                                      */
+/* serial 单调 +1，即拉取游标。批拉取语义（issue #2）：                  */
+/*   - 游标落后于最老条目时从最老条目续给——不丢批也不重批；              */
+/*   - 一批 ≤ RS_LOG_BATCH_MAX（16）条；                                 */
+/*   - 环内无更多条目时 nextCursor=0，否则为下一未读条目的 serial。      */
+/* ------------------------------------------------------------------ */
+
+void KLogInit(void);
+void KLogUninit(void);
+
+/* 追加一条（time 由实现取 KeQueryInterruptTime；serial 由实现分配）。
+ * 进程/目标串超长截断到容量内（日志面宁截不丢）。 */
+void KLogAdd(_In_ RS_U32 processId, _In_ RS_U32 kind, _In_ RS_U32 op,
+             _In_ RS_U32 action, _In_ PCWSTR process, _In_ PCWSTR target);
+
+/* 拉一批进 batch（出参，容量 RS_LOG_BATCH_MAX 条）；语义见模块头注。 */
+void KLogPull(_In_ RS_U64 cursor, _Out_ RS_LOG_BATCH *batch);
+
+/* ------------------------------------------------------------------ */
+/* KComm — 与用户态服务的通信口 \RingSealPort                            */
+/*                                                                      */
+/* ConnectNotify 校验连接方映像名，非 RingSealSvc.exe 拒连接。           */
+/* MessageNotifyCallback 分派 RULES_CLEAR/SET/DEL/LOG_PULL/STATS：       */
+/* InLen/OutLen 不足一律 STATUS_BUFFER_OVERFLOW，不猜。                  */
+/* ------------------------------------------------------------------ */
+
+NTSTATUS KCommInit(_In_ PFLT_FILTER filter);
+void    KCommUninit(void);
+
+/* 待决询问：FltSendMessage 等 gAskTimeoutMs；服务不可达/超时/调用方
+ * 处于非 PASSIVE_LEVEL（弹框等待只在 PASSIVE 安全）一律回落
+ * gDefaultAction。返回 RS_DEC_ALLOW_ONCE / RS_DEC_BLOCK_ONCE
+ * （服务回执折叠后的动作映射；弹框六决策的落规则由服务侧负责同步）。 */
+RS_U32 KCommAsk(_Inout_ RS_KERNEL_ASK *ask);
+
+#endif /* RS_RINGSEAL_H */
