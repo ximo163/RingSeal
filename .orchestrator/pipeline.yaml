@@ -18,8 +18,11 @@
 #
 # preflight 暂不开：tests suite 进 verify 后，preflight 会先在 base 分支上跑
 # make -C tests——建 tests/ 的 #1 合并前 main 上没有它，开了就把第一个任务
-# 自己挡死在起跑线。#1 合并、main 转绿后再把 preflight: [tests] 加回来
-# （受保护路径，手工改）。
+# preflight：#1 已合并、main 有 tests/ 与 make 门，开启——base 分支红
+# （便携核心测试挂）时新任务在第一个 agent 之前就停下、评论点名，不烧
+# 尝试次数（onboarding 第 4 步的形状）。
+preflight: [tests]
+
 version: 1
 base: main
 
@@ -34,16 +37,14 @@ protected:
   - CLAUDE.md           # 给所有 agent 的说明：人填好、人来改
   # 注意：common/（契约层）与 tests/ 刻意【不】protect——feature 任务要扩
   # 契约头、补测试。契约变更的把关交给审核提示词（超出 issue 授权即驳回），
-  # 每个任务当前都停人工合并位（无 merge 阶段），合并前人再过一眼。
+  # 合并由 merge 段机器道把关，超保险丝的停人工位。
 
 # 三个 job 名与 .github/workflows/ci.yml 里的 job id 一一对应（等的是 job 的
 # id，不是 workflow 名）。每个 attempt 开出 PR 后等这三个绿了才算过。
 required_checks: [ubuntu-tests, windows-driver, windows-user]
 
 suites:
-  # 便携核心：与 CI ubuntu-tests 同一命令（零分歧）。#1 落地前 main 上没有
-  # tests/——依赖闸保证先跑 #1，verify 对着它自己的分支跑，此 suite 对它同样
-  # 成立。
+  # 便携核心：与 CI ubuntu-tests 同一命令（零分歧）。
   tests:
     timeout: 5m
     cmd: "make -C tests"
@@ -81,5 +82,22 @@ stages:
     prompt: prompts/review.md     # 已按本仓裁剪：内核 C 的硬约束列为驳回条款
     max_rejects: 3
     on_reject: implement          # 驳回的理由回到 implement 重做
-  # 不加 merge 阶段（起步形状）：全部 PR 停人工合并位，由人审合；
-  # 跑顺几期后按 onboarding 第 5 步的形状再加（allowed_paths 放行五组件目录）。
+  # 自动合并（owner 2026-12-25 指示「不阻塞，让编排器自动合并」，先于 #2 起
+  # 跑落地）：review 通过即合，合并前先跟上 main、对合并树跑全量 suites 与
+  # required_checks，红了带反馈回 implement 自修——机器道。
+  - id: merge
+    kind: merge
+    method: squash
+    # 白名单＝七组件 + tests + third_party（vendored）+ 根 *.md。受保护的
+    # .github/、CLAUDE.md、.orchestrator/ 本来就不在 agent 写面里。
+    # 上限＝保险丝不是配额：超限说明 issue 太大或夹带，停人工位由人看一眼。
+    # 注释行不计（count_comment_lines: false）——本仓约定要求重注释（内核
+    # 语义、边界原因），注释不该把 PR 顶过自动合并线。
+    # tests 与 third_party 不计上限：vendored 的 imgui/freetype 体积大文件
+    # 多，是合法面；exclude 只管计数不管写权限（它们仍在 allowed_paths 里）。
+    max_changed_lines: 4000
+    max_changed_files: 60
+    count_comment_lines: false
+    exclude_from_limits: ["tests/", "third_party/", "*.md"]
+    require_distinct_reviewer: true   # strong 写 judge 审；两符号若映射到同一真模型则拦下并点名原因
+    allowed_paths: ["driver/", "service/", "popup/", "gui/", "ui-base/", "common/", "tests/", "third_party/", "*.md"]
