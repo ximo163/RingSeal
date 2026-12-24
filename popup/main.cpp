@@ -6,14 +6,24 @@
 
 #include <cstdio>
 
+#include <windows.h>
+
 extern "C" {
 #include "RsProto.h"
 }
 
 #define RS_POP_VERSION "0.1.0-skeleton"
 
-int main()
+/* 窗口子系统工程：链接器入口是 wWinMain 而非 main——骨架阶段
+ * 无窗口无控制台，打印仅作符号引用占位。 */
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
+                    PWSTR lpCmdLine, int nCmdShow)
 {
+    (void)hInstance;
+    (void)hPrevInstance;
+    (void)lpCmdLine;
+    (void)nCmdShow;
+
     std::printf("RingSealPop %s (decisions %u..%u)\n",
                 RS_POP_VERSION,
                 (unsigned int)RS_DEC_ALLOW_ONCE,

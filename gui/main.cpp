@@ -6,14 +6,24 @@
 
 #include <cstdio>
 
+#include <windows.h>
+
 extern "C" {
 #include "RsProto.h"
 }
 
 #define RS_GUI_VERSION "0.1.0-skeleton"
 
-int main()
+/* 窗口子系统工程：链接器入口是 wWinMain 而非 main——骨架阶段
+ * 无窗口无控制台，打印仅作符号引用占位。 */
+int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
+                    PWSTR lpCmdLine, int nCmdShow)
 {
+    (void)hInstance;
+    (void)hPrevInstance;
+    (void)lpCmdLine;
+    (void)nCmdShow;
+
     std::printf("RingSealGui %s (ui pipe: %s)\n",
                 RS_GUI_VERSION,
                 RS_UI_PIPE_NAME);

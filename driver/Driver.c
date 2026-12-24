@@ -20,6 +20,13 @@ static PFLT_FILTER g_RsFilter = NULL;
 
 DRIVER_INITIALIZE DriverEntry;
 
+/* alloc_text 的 pragma 列表要求先声明后引用（C2157）——
+ * 卸载回调的函数原型在此前向声明，定义见下。 */
+NTSTATUS
+RsFilterUnload (
+    _In_ FLT_FILTER_UNLOAD_FLAGS Flags
+    );
+
 #ifdef ALLOC_PRAGMA
     #pragma alloc_text(INIT, DriverEntry)
     #pragma alloc_text(PAGE, RsFilterUnload)
