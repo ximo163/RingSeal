@@ -158,7 +158,7 @@ bool RsDraw::Toggle(ImDrawList* dl, const ImVec2& pos, const ImVec2& size_in,
         float travel = size.x - knob_d - 4.0f;
         float knob_x = pos.x + 2.0f + travel * t;
         float knob_y = pos.y + size.y * 0.5f;
-        ImU32 knob_col = Col32(ImVec4(0.96f, 0.96f, 0.98f, 1.0f));
+        ImU32 knob_col = Col32(RsTheme::Color::Knob);
         dl->AddCircleFilled(ImVec2(knob_x + knob_d * 0.5f, knob_y), knob_d * 0.5f, knob_col, 0);
     }
 

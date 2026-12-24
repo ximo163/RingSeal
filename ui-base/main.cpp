@@ -48,7 +48,7 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     desc.width = 320;
     desc.height = 120;
     desc.resizable = false;
-    desc.vsync = true;
+    /* vsync 不置位——冒烟顺带验 Desc::vsync 的结构默认（= true） */
     desc.render_frame = &SmokeFrame;
 
     int rc = RsApp::Run(desc);

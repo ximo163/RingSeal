@@ -2,9 +2,11 @@
  * RsFont.h — 字体链与图标加载（UI 风格基线第 1 条）。
  *
  * 基线要求（所有者裁定）：
- *   - **禁默认 ProggyClean 点阵**——运行时加载系统无衬线字体 fallback 链
- *     （Segoe UI → 微软雅黑），glyph ranges 含中文常用集
- *     （GetGlyphRangesChineseSimplifiedCommon 起）；
+ *   - **禁默认 ProggyClean 点阵**——运行时加载系统无衬线字体：
+ *     Segoe UI 主字体 + Microsoft YaHei UI 以 MergeMode 合并
+ *     （v1.93.1 首源优先语义下拉丁/数字出 Segoe、CJK 出雅黑，
+ *     互不覆盖；Segoe 缺席时雅黑升为单主字体），glyph ranges 含
+ *     中文常用集（GetGlyphRangesChineseSimplifiedCommon 起）；
  *   - imgui_freetype 抗锯齿必开（IMGUI_ENABLE_FREETYPE 已在 vendored
  *     imconfig.h 打开）；
  *   - FontAwesome Free 图标字体经 MergeMode 合并进主字体，ICON_FA_* 常量

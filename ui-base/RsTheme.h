@@ -56,6 +56,9 @@ namespace RsTheme
         inline constexpr ImVec4 FrameBg      = ImVec4(1.000f, 1.000f, 1.000f, 0.045f);
         inline constexpr ImVec4 FrameBgHover = ImVec4(1.000f, 1.000f, 1.000f, 0.080f);
         inline constexpr ImVec4 FrameBgActive= ImVec4(1.000f, 1.000f, 1.000f, 0.110f);
+
+        /* 亮色活动件（开关滑块/旋钮等）——近白不透明，基座内控件专用 */
+        inline constexpr ImVec4 Knob         = ImVec4(0.960f, 0.960f, 0.980f, 1.00f);
     }
 
     /* ---- 间距（较 ImGui 默认放大 30%–50%）----
