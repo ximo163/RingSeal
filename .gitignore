@@ -14,3 +14,9 @@ Release/
 *.log
 *.tlog
 packages/
+
+# gcc 测试二进制（make -C tests 产物）与测试临时日志
+tests/test_match
+tests/test_parse
+tests/test_log
+tests/test_log_tmp_*.log
