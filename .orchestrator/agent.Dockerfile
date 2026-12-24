@@ -15,21 +15,28 @@
 # ensureProjectImage 静默忽略。渠道写进文件＝换渠道必改文件＝tag 必然分叉，
 # 两个渠道天然两个镜像。手动预建（docker build 到编排器算的 tag）时也是
 # 同一规则：一份文件只代表一个渠道。
-#   渠道 official（当前）：源还原为 deb.debian.org 官方（基础镜像 build-agent
+#   渠道 official：源还原为 deb.debian.org 官方（基础镜像 build-agent
 #     时烙的 aliyun 做逆向还原）。
-#   渠道 aliyun：保留基础镜像的 aliyun 源不动（受限网络下载快）。
+#   渠道 aliyun（当前）：保留基础镜像的 aliyun 源不动（受限网络下载快）。
 #
 # 规则见编排器文档「项目自带镜像」：以 ARG AGENT_IMAGE 开头、装完切回
 # USER agent。层缓存纪律：新增工具往本 RUN 尾部追加，不动已有行。
 ARG AGENT_IMAGE
 FROM ${AGENT_IMAGE}
 
-# 【渠道切换块】当前 = official。换 aliyun 时注释掉下面整个 if 还原段。
+# 【渠道切换块】当前 = aliyun：基础镜像的 aliyun 源原样使用，不做还原。
+# 换回 official 时恢复还原段：
+#   RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
+#         sed -i 's@https://mirrors.aliyun.com@https://deb.debian.org@g' /etc/apt/sources.list.d/debian.sources; \
+#       fi \
+#    && apt-get update \
+#    && apt-get install -y --no-install-recommends gcc make libc6-dev gcc-mingw-w64-x86-64 \
+#    && rm -rf /var/lib/apt/lists/* \
+#    && gcc --version \
+#    && make --version \
+#    && x86_64-w64-mingw32-gcc --version
 USER root
-RUN if [ -f /etc/apt/sources.list.d/debian.sources ]; then \
-      sed -i 's@https://mirrors.aliyun.com@https://deb.debian.org@g' /etc/apt/sources.list.d/debian.sources; \
-    fi \
- && apt-get update \
+RUN apt-get update \
  && apt-get install -y --no-install-recommends gcc make libc6-dev gcc-mingw-w64-x86-64 \
  && rm -rf /var/lib/apt/lists/* \
  && gcc --version \
