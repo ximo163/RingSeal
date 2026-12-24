@@ -198,7 +198,10 @@ KCommHandleUserMessage (
             payload % sizeof(RS_WIRE_RULE) != 0) {
             return STATUS_BUFFER_OVERFLOW;
         }
-        count = payload / sizeof(RS_WIRE_RULE);
+        /* SIZE_T→ULONG 显式收窄：payload 源自 ULONG inputLength，条数
+         * 上界紧随其后的 RS_WIRE_RULES_MAX 校验钳住——值域不会溢出，
+         * 但 MSVC 无法静态证明，C4242 须以显式转换显式收口 */
+        count = (ULONG)(payload / sizeof(RS_WIRE_RULE));
         if (count > RS_WIRE_RULES_MAX) {
             return STATUS_BUFFER_OVERFLOW;
         }
@@ -297,11 +300,13 @@ KCommInit (
 
     gCommFilter = filter;
 
-    /* 安全描述符取舍：仅拒内核态连接（内核组件无正当业务连本口）；
-     * 用户态连接由默认 DACL（SYSTEM/Administrators 可连）与
+    /* 安全描述符取舍：默认 DACL（SYSTEM/Administrators 可连）+
      * ConnectNotify 的映像名校验共同把守——服务跑 SYSTEM，管理面
-     * 在管理员域，普通用户无权直连内核口。 */
-    status = FltBuildDefaultSecurityDescriptor(&sd, FLT_PORT_DISALLOW_KERNELMODE_CONNECTIONS);
+     * 在管理员域，普通用户无权直连内核口。内核态连接无需在 SD 上
+     * 额外设防：minifilter 通信口体系只接受用户态
+     * FilterConnectCommunicationPort 连接，内核态连接面架构上
+     * 不存在。 */
+    status = FltBuildDefaultSecurityDescriptor(&sd, FLT_PORT_ALL_ACCESS);
     if (!NT_SUCCESS(status)) {
         return status;
     }

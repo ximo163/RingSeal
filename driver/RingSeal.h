@@ -114,7 +114,9 @@ BOOLEAN KRuleFromDecision(_In_ RS_U32 decision, _In_ RS_U32 kind,
 /* serial 单调 +1，即拉取游标。批拉取语义（issue #2）：                  */
 /*   - 游标落后于最老条目时从最老条目续给——不丢批也不重批；              */
 /*   - 一批 ≤ RS_LOG_BATCH_MAX（16）条；                                 */
-/*   - 环内无更多条目时 nextCursor=0，否则为下一未读条目的 serial。      */
+/*   - 本批为空（环内暂无更多）时 nextCursor=0；给出条目时               */
+/*     nextCursor 为本批末条 serial——游标是持久位点，拉到环内            */
+/*     最新也不回退，否则游标锁死、后续条目永不可达（见 KLog.c 注）。    */
 /* ------------------------------------------------------------------ */
 
 void KLogInit(void);

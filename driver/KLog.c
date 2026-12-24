@@ -6,8 +6,10 @@
  *
  * 批拉取语义（issue #2 成文）：
  *   - 批 ≤ RS_LOG_BATCH_MAX（16）条，按 serial 升序装进 batch；
- *   - 环内再无更多条目时 nextCursor = 0（服务侧轮询节奏自控）；
- *     否则 nextCursor = 下一未读条目的 serial；
+ *   - 本批为空（环内暂无更多条目）时 nextCursor = 0（服务侧轮询
+ *     节奏自控）；给出条目时 nextCursor = 本批末条 serial——游标
+ *     是持久位点，服务以它续拉，即使已拉到环内最新也不回退
+ *     （回退则游标锁死、后续条目永不可达）；
  *   - 游标落后于最老条目时从最老条目续给——不丢批也不重批：
  *     cursor < oldestSerial 视同 cursor = oldestSerial - 1，
  *     本批从最老条目开始（已被覆盖的中间条目不可恢复，取舍成文）。
@@ -179,16 +181,13 @@ KLogPull (
     }
     batch->count = n;
 
-    if (n < avail) {
-        /* 环内本批之后还有未读条目：游标推进到本批末条，
-         * 服务紧接再拉（接力不歇） */
-        batch->nextCursor = batch->entries[n - 1].serial;
-    } else {
-        /* 本批已拉到环内最新：nextCursor=0 表暂无更多；
-         * 服务原地歇轮询（用同一 cursor 再拉必然得空批），
-         * 新条目入环后自然进下一非空批 */
-        batch->nextCursor = 0;
-    }
+    /* 游标推进语义：只要本批给出了条目，nextCursor 就推进到本批末条
+     * 的 serial——游标是持久位点，服务以它续拉。若拉到环内最新却把
+     * nextCursor 置 0，服务的 cursor 将永久停在最后一批末尾：后续
+     * 新条目 serial 更大，firstWanted=cursor+1 恒小于它们但永不推进，
+     * 拉取面自此锁死。故 nextCursor=0 仅用于「本批空」（暂无更多）
+     * 一路，给出条目时游标必须随批前进。 */
+    batch->nextCursor = batch->entries[n - 1].serial;
 
     KeReleaseSpinLock(&gLogLock, irql);
 }
