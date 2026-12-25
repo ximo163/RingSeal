@@ -132,10 +132,16 @@ typedef struct RS_KERNEL_ASK {
     RS_WCHAR target[RS_TARGET_MAX];   /* 文件=规范化路径；网络="ip:port" */
 } RS_KERNEL_ASK;
 
-/* 服务 → 内核：待决回执（serial 对应原询问） */
+/* 服务 → 内核：待决回执（serial 对应原询问）
+ * decision 槽的实装语义（issue #3 驱动落地，issue #5 服务对齐）：直送
+ * 弹框六决策 RS_DEC_*——ALLOW_ONCE/BLOCK_ONCE 与 RS_ACTION_* 两域 1/2
+ * 同值相容，3–6 的常驻形由内核 file 面消费落规则（KCommAsk 头注成文）。
+ * 本注释是 issue #2 契约旧文的修订文：字段未动（只加不改不删不破），
+ * 语义以 issue #3 实装为准。net 面（后续单）如须收缩到契约二值，
+ * 由服务按 kind 分流折叠。 */
 typedef struct RS_KERNEL_REPLY {
     RS_U64 serial;
-    RS_U32 decision;   /* RS_ACTION_ALLOW / RS_ACTION_BLOCK（弹框六决策由服务折叠成动作后再回内核） */
+    RS_U32 decision;   /* RS_DEC_* 六决策（实装语义见上注） */
     RS_U32 reserved;
 } RS_KERNEL_REPLY;
 
@@ -213,25 +219,50 @@ typedef struct RS_POP_MESSAGE {
     RS_KERNEL_ASK ask; /* ASK 时有效；其余清零 */
 } RS_POP_MESSAGE;
 
+/* 弹框回执等待上限缺省毫秒数（服务单 #5 成文）：与驱动 AskTimeoutMs
+ * 的注册表缺省同义同源。内核等的对象是「服务的 FilterReplyMessage」，服务
+ * 等的对象是「弹框的 DECISION」——服务必须保证在内核超时前收口：先到时
+ * 按超时处理（回折叠后的 ONCE 决策），两条时钟同源同长即满足该序。
+ * 内核侧注册表 AskTimeoutMs 可调；弹框时钟 v1 固定取本缺省——内核
+ * 调短 + 弹框固定 = 弹框迟到回执被内核丢弃（服务无害化已处理，见
+ * issue #5）；内核调长不破坏时序（服务侧先收口）。 */
+#define RS_POPUP_WAIT_TIMEOUT_MS 20000u
+
 /* ------------------------------------------------------------------ */
 /* UI 管道 \\.\pipe\RingSealUi 行协议契约（服务单 #5 与主界面单 #10    */
 /* 两端照此实现；此处只成文不定义结构——协议是文本行而非二进制块）：    */
 /*                                                                    */
 /*   传输：UTF-8 文本行，\n 结尾；一行一条请求，响应为多行文本，        */
-/*   以单独一行 "END" 为响应终行符。                                   */
-/*   请求词与参数序（参数 TAB 分隔，空参数为空段）：                    */
-/*     RULE_LIST                    → 每行一条规则：serial<TAB>action  */
+/*   以单独一行 "END" 为响应终行符。参数 TAB 分隔，空参数为空段。        */
+/*   action/kind/flags 的数字取值与本头常量一致（flags 在 RULE_ADD 行   */
+/*   内为数字位掩；规则内嵌文本字段（process/target）中的 \t \n 无      */
+/*   转义层——v1 按不含两字符的实路径语义成文，含者入不了规则表）。      */
+/*                                                                    */
+/*   请求词与参数序（issue #5 明定词面）：                              */
+/*     STATUS                       → 一行：running<TAB>driverConnected */
+/*                                    <TAB>rulesCount<TAB>fileAsks<TAB> */
+/*                                    fileBlocked<TAB>netAsks<TAB>      */
+/*                                    netBlocked，末行 END              */
+/*     RULES                        → 每行一条规则：serial<TAB>action  */
 /*                                    <TAB>kind<TAB>process<TAB>target */
 /*                                    <TAB>flags，末行 END             */
-/*     RULE_ADD<TAB>action<TAB>kind<TAB>process<TAB>target<TAB>flags   */
-/*                                  → OK 或 ERR<TAB>原因，末行 END     */
-/*     RULE_DEL<TAB>serial          → OK 或 ERR，末行 END              */
-/*     RULE_CLEAR                   → OK，末行 END                     */
-/*     STATS                        → fileAsks<TAB>…五段统计，末行 END */
-/*     LOG_PULL<TAB>cursor          → 每行一条日志（字段序同           */
+/*     LOG<TAB>n                    → 最近 n 条（n 缺失/0/非数字按       */
+/*                                    默认 50，上限 256；环内不足则全给），*/
+/*                                    每行一条：serial<TAB>time<TAB>pid */
+/*                                    <TAB>kind<TAB>op<TAB>action<TAB>  */
+/*                                    process<TAB>target（字段序同      */
 /*                                    RS_KERNEL_LOG 声明序），末行 END */
-/*     CLIP_GET / CLIP_SET<TAB>0|1  → 剪贴板开关查询/设置，末行 END    */
-/*   action/kind/flags 的数字取值与本头常量一致。                      */
+/*     ALLOW<TAB>file|net<TAB>进程<TAB>目标[TAB>prefix|wildcard]       */
+/*     BLOCK<同上> / ASK<同上>      → 增规则：OK 或 ERR<TAB>原因，末行 END */
+/*     DEL<TAB>serial               → 删规则：OK 或 ERR，末行 END      */
+/*     CLIP<TAB>on|off|status       → 剪贴板开关（服务单 #5 占位：回    */
+/*                                    ERR<TAB>not implemented，末行    */
+/*                                    END；剪贴板单接手实装）           */
+/*   未知词 → ERR<TAB>unknown request，末行 END。                       */
+/*                                                                    */
+/*   初案词面（issue 成文前的设计形，服务未实装，留档备查）：             */
+/*     RULE_LIST / RULE_ADD / RULE_DEL / RULE_CLEAR / STATS /          */
+/*     LOG_PULL<TAB>cursor / CLIP_GET / CLIP_SET<TAB>0|1               */
 /* ------------------------------------------------------------------ */
 
 #ifdef __cplusplus

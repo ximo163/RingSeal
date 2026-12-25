@@ -44,6 +44,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
+      <AdditionalDependencies>%(AdditionalDependencies);fltuser.lib</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -54,14 +55,21 @@
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
+      <AdditionalDependencies>%(AdditionalDependencies);fltuser.lib</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="main.c" />
+    <ClCompile Include="SvcMain.c" />
+    <ClCompile Include="SvcDriver.c" />
+    <ClCompile Include="SvcPopup.c" />
+    <ClCompile Include="SvcRules.c" />
+    <ClCompile Include="SvcLog.c" />
+    <ClCompile Include="SvcUiPipe.c" />
     <ClCompile Include="..\common\RsRules.c" />
     <ClCompile Include="..\common\RsLog.c" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="RsSvc.h" />
     <ClInclude Include="..\common\RsProto.h" />
     <ClInclude Include="..\common\RsRules.h" />
     <ClInclude Include="..\common\RsLog.h" />
