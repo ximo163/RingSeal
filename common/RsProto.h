@@ -207,16 +207,43 @@ typedef struct RS_WIRE_STATS {
 /*   弹框进程由服务按需拉起；上线先发 REGISTER（msgType=1）注册自身    */
 /*   就绪；服务派发 ASK（msgType=2，内嵌 RS_KERNEL_ASK）；弹框回       */
 /*   DECISION（msgType=3，decision 取 RS_DEC_* 六选一，serial 对应）。 */
+/*                                                                    */
+/*   issue #9 扩展（契约只加不改：msgType 新增两值、结构尾部追加槽位）：*/
+/*   CLIP_EVENT（msgType=4，弹框→服务）：常驻钩子宿主上报——键盘事件      */
+/*   （剪贴板单消费它判 Ctrl+V）与剪贴板序列变更（写入者进程）；         */
+/*   CLIP_MODE（msgType=5，服务→弹框）：剪贴板接管开关通知，clipMode     */
+/*   1=接管开（弹框常驻）/0=接管关（退出常驻）——常驻开关的唯一事实源     */
+/*   是服务经管道告知，弹框不自行读注册表。                              */
 /* ------------------------------------------------------------------ */
-#define RS_POP_REGISTER 1u
-#define RS_POP_ASK      2u
-#define RS_POP_DECISION 3u
+#define RS_POP_REGISTER   1u
+#define RS_POP_ASK        2u
+#define RS_POP_DECISION   3u
+#define RS_POP_CLIP_EVENT 4u
+#define RS_POP_CLIP_MODE  5u
+
+/* CLIP_EVENT 的 eventKind 取值（弹框→服务方向的事件类别）：
+ *   KEY    — WH_KEYBOARD_LL 捕获的一次按键按下；ownerPid=0、
+ *            processImage 清零，reserved 低位 = 虚拟键码（VK_*——
+ *            剪贴板单消费它判 Ctrl+V 组合，细则归剪贴板单）；
+ *   CHANGE — 剪贴板序列号变化；ownerPid = GetClipboardOwner 所属
+ *            进程（0=归属不可考），processImage = 其映像全路径
+ *            （不可考则清零串）。 */
+#define RS_CLIP_EVENT_KEY    1u
+#define RS_CLIP_EVENT_CHANGE 2u
 
 typedef struct RS_POP_MESSAGE {
-    RS_U32 msgType;    /* RS_POP_REGISTER / RS_POP_ASK / RS_POP_DECISION */
+    RS_U32 msgType;    /* RS_POP_REGISTER / RS_POP_ASK / RS_POP_DECISION /
+                          RS_POP_CLIP_EVENT / RS_POP_CLIP_MODE */
     RS_U32 decision;   /* DECISION 时取 RS_DEC_*；其余 0 */
     RS_U64 serial;     /* ASK/DECISION 的待决序号 */
     RS_KERNEL_ASK ask; /* ASK 时有效；其余清零 */
+    /* ---- 以下 issue #9 追加槽位（只加不改不删）---- */
+    RS_U32 clipMode;   /* CLIP_MODE 时 1=接管开/0=接管关；其余 0 */
+    RS_U32 ownerPid;   /* CLIP_EVENT+CHANGE 时写入者 pid（0 不可考）；其余 0 */
+    RS_U32 eventKind;  /* CLIP_EVENT 时取 RS_CLIP_EVENT_*；其余 0 */
+    RS_U32 reserved;   /* CLIP_EVENT+KEY 时低位=虚拟键码；其余保留 0 */
+    RS_WCHAR processImage[RS_PROCESS_MAX]; /* CLIP_EVENT+CHANGE 时写入者
+                          映像全路径（NUL 终止；不可考清零）；其余清零 */
 } RS_POP_MESSAGE;
 
 /* 弹框回执等待上限缺省毫秒数（服务单 #5 成文）：与驱动 AskTimeoutMs
