@@ -6,8 +6,9 @@
  *   再授权 classify 规则先行、无命中按去重窗口结论直返（见下）→
  *   metadataValues->processId → KProcessLookup 查映像 → 旁路表先行 →
  *   目标 = InFixedValues 的 IP_REMOTE_ADDRESS/PORT（v4/v6 各取）拼
- *   L"ip:port" 宽串（端口十进制；v4 用 RtlIpv4AddressToStringW、v6 用
- *   RtlIpv6AddressToStringW）→ KRulesMatch(RS_KIND_NET, …)：
+ *   L"ip:port" 宽串（端口十进制；IP 字面量手工格式化——内核侧无
+ *   RtlIpv4/6AddressToStringW 可用，见 RsNetFormatIpv4/6 头注）→
+ *   KRulesMatch(RS_KIND_NET, …)：
  *     - 命中 → classify 体内直返 FWP_ACTION_PERMIT/BLOCK
  *       （Block 计数走 KCommAsk 回执口径——规则命中 block 的计数在
  *       netBlocked 之外的命中面不另计，与 file 面同例：统计计的是
@@ -55,11 +56,29 @@
  * 每条错误分支有清理。所有慢操作只发生在工作线程（PASSIVE）。
  */
 
+/* 头文件序（编译面铁律，CI 红过一次，成文防回退）：
+ *
+ *   红线：禁引用户态套接字头 ws2ipdef.h/in6addr.h（attempt 1 即栽在
+ *   此）——CI 日志里 fwpsk.h 3094+ 行的 UCHAR/IPPROTO/WSACMSGHDR/
+ *   IF_INDEX 大面积重定义（C2371/C2143 雪崩）全是这两个用户态头在
+ *   fltKernel.h（ntifs 系）之后进入同一翻译单元引爆的：它们的定义
+ *   不遵守内核类型守卫，与 ntifs/wdm 系已落位的同名类型撞车。
+ *   本文件目标串手工格式化（RsNetFormatIpv4/6），IN6_ADDR/SOCKADDR
+ *   等套接字类型一个都用不到，用户态头本就是多余引入。
+ *
+ *   正面对照（全部可编译的 WFP callout 驱动同构）：WinDivert 用
+ *   ntifs/ntddk → fwpsk/fwpmk、msnmntr 用 ntddk → fwpmk/fwpsk，
+ *   均不引任何用户态套接字头即干净编译——内核基础头（含 fltKernel
+ *   的 ntifs 系）与 fwps 系同单元可共存，唯一的起火点就是用户态
+ *   套接字头入场。本文件只取 fwpsk 的 classify/注册面与 fwpmk 的
+ *   管理面（FWPM_FILTER1/FWPM_CALLOUT0/FWPM_LAYER_*、FwpmEngineOpen
+ *   一线），不用传输注入 API、不碰 WSACMSGHDR/IF_INDEX 类型，
+ *   故 fwpmk + fwpsk 两件自足（与 WinDivert 同配置），ndis/netioddk
+ *   一线不需要。fwpmk 在前对齐 msnmntr/WFPSampler 两例——管理面
+ *   类型先行不依赖 callout 面运行时结构。 */
 #include "RingSeal.h"
-#include <fwpsk.h>
 #include <fwpmk.h>
-#include <ws2ipdef.h>
-#include <in6addr.h>
+#include <fwpsk.h>
 
 /* INITGUID 不得开——fwpsk.h 自带 FWPM_LAYER_* 与 FWP_ACTION_* 常量的
  * extern 声明；本文件只用不定义。callout/filter 的四个 GUID 是自家
@@ -90,14 +109,14 @@ static const GUID RS_FILTER_CONNECT_V6 =
 
 /* ------------------------------------------------------------------ */
 /* 挂起上下文：一次待决联网访问的全部履行状态。                           */
-/*   非分页单次分配；refCount 为引用计数（工作线程履行份 + classify      */
-/*   投递份），归零自释放。trackEntry 挂在在途链（排空计数语义），       */
-/*   workEntry 挂在工作队列（FIFO 履行序）——两链分立，一节点一轨。       */
+/*   非分页单次分配；单所有者模型（见 RsNetPendFree 头注——所有权          */
+/*   classify → 工作线程单线传递，无引用计数）。trackEntry 挂在在途链    */
+/*   （排空计数语义），workEntry 挂在工作队列（FIFO 履行序）——两链      */
+/*   分立，一节点一轨。                                                 */
 /* ------------------------------------------------------------------ */
 typedef struct RS_NET_PEND {
     LIST_ENTRY  trackEntry;         /* 在途链（NetStop 排空遍历面） */
     LIST_ENTRY  workEntry;          /* 工作队列链（线程摘取面） */
-    volatile LONG refCount;
     HANDLE      completionContext;  /* FwpsPendOperation0 出参 */
     UINT64      flowId;             /* classify 的 flowContext，记录备查 */
     UINT16      layerId;            /* 运行时层 ID（v4/v6） */
@@ -182,25 +201,21 @@ RsNetStrEq (
 }
 
 /* ------------------------------------------------------------------ */
-/* 挂起上下文生命周期                                                   */
-/* ------------------------------------------------------------------ */
+/* 挂起上下文生命周期——单所有者模型（无引用计数）：                       */
+ *   所有权沿一条直线单向往下传，任何时刻恰有一方持有：                   *
+ *   classify 分配并持有 → RsNetQueuePend 成功即移交给工作线程           *
+ *   （投递失败所有权不移交，classify 原地完成挂起并直接释放）→          *
+ *   工作线程履行毕（完成挂起 + 两链摘除 + 在途计数归零）后              *
+ *   ExFreePoolWithTag 一次释放。在途链/工作队列的链挂是**登记**          *
+ *   不是所有权引用，故无需引用计数——attempt 1 曾按「在途份+履行份」      *
+ *   双份计数却只释放一次，每个挂起连接泄漏一只 RS_NET_PEND（非分页       *
+ *   池泄漏即蓝屏级缺陷），单所有者直释从结构上消掉这个面。               */
 static void
-RsNetPendAddRef (
+RsNetPendFree (
     _In_ RS_NET_PEND *pend
     )
 {
-    InterlockedIncrement(&pend->refCount);
-}
-
-/* 引用归零自释放；每次释放都检查在途计数推进排空事件 */
-static void
-RsNetPendRelease (
-    _In_ RS_NET_PEND *pend
-    )
-{
-    if (InterlockedDecrement(&pend->refCount) == 0) {
-        ExFreePoolWithTag(pend, RS_TAG);
-    }
+    ExFreePoolWithTag(pend, RS_TAG);
 }
 
 /* ------------------------------------------------------------------ */
@@ -293,10 +308,13 @@ RsNetInflightAdd (
 /* 定长输出无外部库依赖。                                                */
 /* ------------------------------------------------------------------ */
 
-/* IPv4 点分十进制：主机序 UINT32 → L"a.b.c.d"（WFPSampler 注入路径
- * 要 htonl 回转网络序即反证——引擎手里的 remoteAddress 值是主机序，
- * 点分四段按主机序值的字节 31-24/23-16/15-8/7-0 依次即网络序
- * 第一到第四字节） */
+/* IPv4 点分十进制：主机序 UINT32 → L"a.b.c.d"。
+ * 字节序成文（安全关键——反了管控目标整个错）：引擎递进来的
+ * IP_REMOTE_ADDRESS 是**主机序** UINT32，值 0x01020304 即 1.2.3.4
+ * （bits31-24 是网络序第一字节）。实证：WFPSampler 注入路径要把该
+ * 字段当网络字节串用时先做 htonl() 再拷贝——若字段已是网络序则
+ * htonl 是画蛇添足，引擎给主机序才是唯一自洽解。故格式化取字节
+ * 31-24/23-16/15-8/7-0 依次即 1.2.3.4 的四段。 */
 static ULONG
 RsNetFormatIpv4 (
     _In_ ULONG addrHostOrder,
@@ -706,7 +724,7 @@ RsNetWorkerThread (
             if (InterlockedDecrement(&gNetPendCount) == 0) {
                 KeSetEvent(&gNetDrainEvent, IO_NO_INCREMENT, FALSE);
             }
-            RsNetPendRelease(pend);
+            RsNetPendFree(pend);   /* 单所有者——履行毕一次释放（见头注） */
         }
     }
 
@@ -716,8 +734,8 @@ RsNetWorkerThread (
 /* ------------------------------------------------------------------ */
 /* 挂起投递（classify 体内，DISPATCH 可达——只挂链表/置事件，零等待）：   */
 /*   上下文入在途链（trackEntry）+ 工作队列（workEntry），计数推进后     */
-/*   置工作事件。引用计数 2 = 在途登记份 + 工作履行份——线程履行毕        */
-/*   两链同摘、计数归零、引用归零自释放。失败路径按逆序清理。            */
+/*   置工作事件。返回 TRUE 即所有权移交工作线程（履行毕单所有者直释）； */
+/*   返回 FALSE（卸载序已启动）所有权仍在 classify，由调用方清理。       */
 /* ------------------------------------------------------------------ */
 static BOOLEAN
 RsNetQueuePend (
@@ -731,7 +749,6 @@ RsNetQueuePend (
         KeReleaseSpinLock(&gNetLock, &irql);
         return FALSE;    /* 卸载序已启动：不再新挂起（classify 直返缺省） */
     }
-    pend->refCount = 2;   /* 在途登记份 + 工作履行份 */
     InsertTailList(&gNetPendList, &pend->trackEntry);
     InterlockedIncrement(&gNetPendCount);
     KeClearEvent(&gNetDrainEvent);
@@ -876,7 +893,6 @@ RsNetClassify (
         RtlZeroMemory(pend, sizeof(*pend));
         InitializeListHead(&pend->trackEntry);
         InitializeListHead(&pend->workEntry);
-        pend->refCount   = 1;
         pend->flowId     = flowContext;
         pend->layerId    = inFixedValues->layerId;
         pend->serial     = (RS_U64)InterlockedIncrement64(&gNetAskSerial);
