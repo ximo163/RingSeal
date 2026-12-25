@@ -30,6 +30,8 @@
 #include <stdio.h>
 #include <string.h>
 #include <stdarg.h>
+#include <wchar.h> /* wcscpy_s/wcscat_s 的文档头是 wchar.h——显式包含，
+                     * 不依赖传递链 */
 
 #include "RsSvc.h"
 

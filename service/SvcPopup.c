@@ -19,6 +19,8 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <wchar.h> /* wcscat_s/wcsrchr 的文档头是 wchar.h——显式包含，
+                     * 不依赖传递链 */
 
 #include "RsSvc.h"
 

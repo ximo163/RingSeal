@@ -21,6 +21,8 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <wchar.h> /* wcscpy_s/wcscat_s 的文档头是 wchar.h——显式包含，
+                     * 不依赖 windows.h 传递链（SDK 版本间传递性有差） */
 
 #include "RsSvc.h"
 
@@ -38,6 +40,10 @@ WCHAR gRulesPath[MAX_PATH] = L"";
 
 static SERVICE_STATUS_HANDLE gStatusHandle = NULL;
 static int                   gConsoleMode  = 0;
+
+/* 前向声明：SvcRunBody 在 SERVICE_RUNNING 上报处先用到（C 无隐式声明，
+ * MSVC 对「先隐式后 static 定义」直接 C2371 报错） */
+static void SvcReportStatus(DWORD state, DWORD win32ExitCode);
 
 /* ------------------------------------------------------------------ */
 /* 数据目录拼接：%ProgramData%\RingSeal、其 logs 子目录、rules.tsv 全路径。 */

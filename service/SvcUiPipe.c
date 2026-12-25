@@ -20,6 +20,8 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <stdlib.h> /* strtol/_strtoui64 的文档头是 stdlib.h——显式包含，
+                      * 不依赖传递链 */
 
 #include "RsSvc.h"
 
