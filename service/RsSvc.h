@@ -238,6 +238,21 @@ void SvcLogEvent(const char *fmt, ...);
  * 抄进 out）。返回条数；环内暂无更多返回 0。 */
 RS_U32 SvcLogRingPull(RS_U64 cursor, RS_KERNEL_LOG *out, RS_U32 maxCount);
 
+/* 内核 KeQueryInterruptTime 的 100ns 计数 → Unix epoch 秒（契约注释
+ * 细化，issue #10：UI 管道 LOG 行的 time 字段是 Unix epoch 秒——服务
+ * 侧换算墙钟后上桌，两端免再换算）。
+ * 锚：SvcLogStart 时一次性采样「FileTime 墙钟（UTC 100ns）−
+ * KeQueryInterruptTime 对应计数」差值——用户态没有 KeQueryInterruptTime，
+ * 用 GetSystemTimeAsFileTime + GetSystemTimePreciseAsFileTime 双采样
+ * 夹 QueryInterruptTime 等价量（u64QueryInterruptTime 经
+ * 无文档的 KUSER_SHARED_DATA？否——不用它：服务不引无文档面）。
+ * 实装：QueryInterruptTime()（Win32 文档面，real-time 同一计数源）。
+ * 采样往返误差 ≤ 几十毫秒——日志时间戳语义容差充裕。 */
+RS_U64 SvcLogInterruptToEpochSec(RS_U64 interruptTime100ns);
+/* 立即重采启动锚（见 SvcLog.c 实现头注——startHidden 伪起跑场景备用，
+ * v1 无人调用，只加不改原则下的完整面登记）。 */
+void   SvcLogResampleBootAnchor(void);
+
 /* ------------------------------------------------------------------ */
 /* SvcUiPipe — \\.\pipe\RingSealUi 行协议服务端                          */
 /*                                                                      */

@@ -26,3 +26,12 @@ GitHub CI；结构与硬约束见 [CLAUDE.md](CLAUDE.md)。
 | `ui-base/` | UI 基座：DX11 壳、字体/图标加载、Parsec 级风格基线（popup/gui 共用） |
 | `common/` | 跨内核/用户态契约与便携核心（含单元测试锚定的语义，C） |
 | `tests/` | 便携核心单元测试（gcc） |
+
+## 第三方与署名
+
+- **Dear ImGui**（MIT）——界面渲染，vendored 于 `third_party/imgui/`。
+- **FreeType**（FTL）——字体光栅化，vendored 于 `third_party/freetype/`。
+- **Font Awesome Free**——界面图标字体，vendored 于 `third_party/fontawesome/`。
+  Icons 许可 [CC BY 4.0](https://creativecommons.org/licenses/by/4.0/)，
+  字体许可 SIL OFL 1.1；署名原件见 `third_party/fontawesome/LICENSE.txt`，
+  主界面「关于」页内同步署名。

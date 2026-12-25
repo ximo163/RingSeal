@@ -278,14 +278,18 @@ SvcUiRespondLog(HANDLE pipe, HANDLE ioEvent, const char *nstr)
     for (; i < total && ok; i++) {
         char procUtf8[RS_PROCESS_MAX * 2];
         char tgtUtf8[RS_TARGET_MAX * 2];
+        RS_U64 epochSec;
 
         SvcUiWideToUtf8(procUtf8, sizeof(procUtf8), entries[i].process);
         SvcUiWideToUtf8(tgtUtf8,  sizeof(tgtUtf8),  entries[i].target);
-        /* 字段序同 RS_KERNEL_LOG 声明序：serial time pid kind op action
-         * process target（契约成文） */
+        /* time 上桌前换算墙钟（契约注释细化，issue #10：Unix epoch 秒）：
+         * bootEpoch100ns + 100ns 计数 / 10^7；中断时间早于 1970（计数器
+         * 病态）按 0 上桌。字段序同 RS_KERNEL_LOG 声明序：serial time
+         * pid kind op action process target（契约成文） */
+        epochSec = SvcLogInterruptToEpochSec(entries[i].time);
         sprintf_s(line, sizeof(line), "%llu\t%llu\t%lu\t%lu\t%lu\t%lu\t%s\t%s\n",
                   (unsigned long long)entries[i].serial,
-                  (unsigned long long)entries[i].time,
+                  (unsigned long long)epochSec,
                   (unsigned long)entries[i].processId,
                   (unsigned long)entries[i].kind,
                   (unsigned long)entries[i].op,
