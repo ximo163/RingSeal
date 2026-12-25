@@ -68,8 +68,9 @@ Win32 API）都是 Windows 系统自带。**UI 层例外（所有者 2026-12-21 
 - **FontAwesome Free 图标字体**（CC BY 4.0）——合并进 ImGui 主字体；
   署名放关于页与 README。
 
-字体主链走**运行时系统字体**（Segoe UI → Microsoft YaHei UI fallback），
-仓内不分发字体资产；如改仓内分发（Inter / 思源黑体，SIL OFL）须在收尾登记。
+字体主链走**运行时系统字体**（雅黑首位、Segoe UI 作纯英文系统降级位——
+2026-12-25 裁定，见「约定」风格基线第 1 条），仓内不分发字体资产；如改仓内分发
+（Inter / 思源黑体，SIL OFL）须在收尾登记。
 vendored 目录的 license 文件照搬进仓，不许删。
 
 其余一切依赖仍照旧：真遇到非引不可的，issue 立项说明，收尾点名依赖、版本、
@@ -88,9 +89,11 @@ vendored 目录的 license 文件照搬进仓，不许删。
   每条错误分支都要有清理（C++ 侧 RAII 可用则用）；常驻线程必须有明确退出路径。
 - **UI 风格基线（所有者 2026-12-21 裁定，参照 Parsec 客户端的现代质感）**，
   落在 `ui-base/RsTheme.h`，popup 与 gui 一体适用：
-  1. **禁默认 ProggyClean 点阵字体**——运行时加载系统无衬线字体 fallback 链
-     （Segoe UI → 微软雅黑，glyph ranges 含中文常用集），imgui_freetype 抗锯齿
-     必开；图标经 FontAwesome 合并进主字体；
+  1. **禁默认 ProggyClean 点阵字体**——运行时加载系统无衬线字体链：**雅黑
+     （msyh）首位、Segoe UI 作纯英文系统降级位**（2026-12-25 裁定：imgui
+     字体合并按首字型命中，雅黑首则 ASCII 同走雅黑、整体字形统一；
+     glyph ranges 含中文常用集），imgui_freetype 抗锯齿必开；图标经
+     FontAwesome 合并进主字体；
   2. **间距与圆角**——WindowPadding/FramePadding/ItemSpacing 较 ImGui 默认
      放大 30%–50%；按钮/卡片圆角 4–8px；配色低饱和暗色（#18181B / #1E1E2E
      底 + 柔和强调色），**禁用默认亮蓝高亮**；
