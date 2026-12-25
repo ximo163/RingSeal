@@ -37,8 +37,19 @@ int main(void)
           offsetof(RS_POP_MESSAGE, eventKind));
     CHECK(offsetof(RS_POP_MESSAGE, processImage) >
           offsetof(RS_POP_MESSAGE, reserved));
-    CHECK(offsetof(RS_POP_MESSAGE, processImage) +
-          sizeof(((RS_POP_MESSAGE *)0)->processImage) <=
+
+    /* issue #6 追加槽位：严格在 processImage 之后、按声明序单调递升 */
+    CHECK(offsetof(RS_POP_MESSAGE, clipTargetPid) ==
+          offsetof(RS_POP_MESSAGE, processImage) +
+          sizeof(((RS_POP_MESSAGE *)0)->processImage));
+    CHECK(offsetof(RS_POP_MESSAGE, clipFlags) >
+          offsetof(RS_POP_MESSAGE, clipTargetPid));
+    CHECK(offsetof(RS_POP_MESSAGE, clipTarget) >
+          offsetof(RS_POP_MESSAGE, clipFlags));
+    CHECK(offsetof(RS_POP_MESSAGE, clipText) >
+          offsetof(RS_POP_MESSAGE, clipTarget));
+    CHECK(offsetof(RS_POP_MESSAGE, clipText) +
+          sizeof(((RS_POP_MESSAGE *)0)->clipText) <=
           sizeof(RS_POP_MESSAGE));
 
     /* 既有字段原位不动（只加不改的反向锁：偏移不得漂移） */
@@ -49,6 +60,11 @@ int main(void)
 
     /* 对齐：最大标量 8 字节——整体尺寸是 8 的倍数（契约头注铁律） */
     CHECK(sizeof(RS_POP_MESSAGE) % 8u == 0u);
+
+    /* clipText 容量钉住成文上限（+1 是 NUL 槽；改容量即改协议——
+     * 本测试是「先红后绿」的锁） */
+    CHECK(sizeof(((RS_POP_MESSAGE *)0)->clipText) ==
+          (RS_CLIP_TEXT_MAX + 1u) * sizeof(RS_WCHAR));
 
     /* ---- 2. 消息类型取值：新增两值与既有三值互异 ---- */
     CHECK(RS_POP_CLIP_EVENT != RS_POP_REGISTER);

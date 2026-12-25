@@ -60,6 +60,18 @@ namespace PopPipe
     void SendClipEvent(RS_U32 ownerPid, RS_U32 eventKind, RS_U32 reserved,
                        const RS_WCHAR* processImage);
 
+    /* Ctrl+V 事件上报（issue #6）：PopHook 判定成立（VK_V + Ctrl +
+     * 非注入合成键）后调用，目标前台进程的身份在此随帧——服务侧无法
+     * 反查（按键瞬间的前台转瞬即逝，会话 0 也够不着用户会话桌面）。
+     * pid/image 不可考传 0/NULL。写失败置断开势。 */
+    void SendCtrlVEvent(RS_U32 vk, RS_U32 targetPid, const RS_WCHAR* targetImage);
+
+    /* 剪贴板变更事件上报（issue #6 扩形）：写入者身份 + 文本数据本体
+     * （可为 NULL——超 RS_CLIP_TEXT_MAX 或非文本格式时按元信息口径）。
+     * 写失败置断开势。 */
+    void SendChangeEvent(RS_U32 ownerPid, const RS_WCHAR* ownerImage,
+                         const RS_WCHAR* textBody);
+
     /* 最近一次 RS_POP_CLIP_MODE 的取值（0=接管关 1=接管开）；未收到过
      * 按 0。PopMain 的常驻判定唯一事实源。 */
     RS_U32 ClipMode();
@@ -96,6 +108,10 @@ namespace PopUi
 /* 输入与剪贴板消息，WH_KEYBOARD_LL 的回调在「安装了钩子的线程」的上下文      */
 /* 里执行、剪贴板变更通知投递到「调用 AddClipboardFormatListener 的窗口」     */
 /* ——两者都必须由用户会话内的进程承担，弹框是唯一住在用户会话的组件。        */
+/*                                                                      */
+/* issue #6 语义落定：Ctrl+V 判定（VK_V + Ctrl 按下 + LLMHF_INJECTED         */
+/* 合成按键一律忽略）在弹框侧收口；剪贴板变更事件带写入者与（文本时）          */
+/* 数据本体；服务遮蔽写（含 RingSealClip 标记格式的剪贴板）不回环上报。       */
 /* ------------------------------------------------------------------ */
 
 namespace PopHook

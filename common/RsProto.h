@@ -227,9 +227,26 @@ typedef struct RS_WIRE_STATS {
  *            剪贴板单消费它判 Ctrl+V 组合，细则归剪贴板单）；
  *   CHANGE — 剪贴板序列号变化；ownerPid = GetClipboardOwner 所属
  *            进程（0=归属不可考），processImage = 其映像全路径
- *            （不可考则清零串）。 */
+ *            （不可考则清零串）。
+ *
+ *   issue #6 细则落定（槽位追加，不改既有字段语义）：
+ *   - KEY 事件只报判定成立的 Ctrl+V：VK_V 且 Ctrl 按下 且 非
+ *     LLMHF_INJECTED 合成键（防软件伪造按键骗放行）——合成键一律
+ *     忽略是弹框侧铁律。reserved 低位仍 = VK_V；目标前台进程经
+ *     clipTargetPid/clipTarget 槽位随帧携带（服务不反查——按键瞬间
+ *     的前台只能由用户会话内的钩子宿主取到）。
+ *   - CHANGE 事件在剪贴板含 RingSealClip 标记格式（服务自己的遮蔽
+ *     写）时不发——回环抑制在弹框侧，否则遮蔽→上报→再遮蔽死循环。
+ *     文本在 RS_CLIP_TEXT_MAX 内时数据本体随帧携带（小数据走管道），
+ *     超限或非文本只带写入者元信息（大对象口径，SvcClip 成文）。 */
 #define RS_CLIP_EVENT_KEY    1u
 #define RS_CLIP_EVENT_CHANGE 2u
+
+/* CLIP_EVENT 文本数据本体上限（RS_WCHAR 数，不含 NUL）——「小数据走
+ * 管道」的成文口径：2048 宽字符（4KB）内随帧携带，超出按位图等大
+ * 对象同口径处理（只记写入者元信息，不存数据本体）。帧随之 ~8.4KB，
+ * 仍是单次 WriteFile 的微秒级小帧（管道缓冲两端都按结构整体尺寸开）。 */
+#define RS_CLIP_TEXT_MAX 2048u
 
 typedef struct RS_POP_MESSAGE {
     RS_U32 msgType;    /* RS_POP_REGISTER / RS_POP_ASK / RS_POP_DECISION /
@@ -244,6 +261,19 @@ typedef struct RS_POP_MESSAGE {
     RS_U32 reserved;   /* CLIP_EVENT+KEY 时低位=虚拟键码；其余保留 0 */
     RS_WCHAR processImage[RS_PROCESS_MAX]; /* CLIP_EVENT+CHANGE 时写入者
                           映像全路径（NUL 终止；不可考清零）；其余清零 */
+    /* ---- 以下 issue #6 追加槽位（只加不改不删）---- */
+    RS_U32 clipTargetPid; /* CLIP_EVENT+KEY 时 Ctrl+V 目标前台进程 pid
+                          （0=不可考——服务端再反查已无意义，前台时刻
+                          转瞬即逝）；其余 0 */
+    RS_U32 clipFlags;  /* CLIP_EVENT+CHANGE 时位掩：位 0 = 文本本体
+                          随帧携带（未置位 = 超限/非文本，只元信息）；
+                          其余 0 */
+    RS_WCHAR clipTarget[RS_PROCESS_MAX];   /* CLIP_EVENT+KEY 时目标前台
+                          进程映像全路径（NUL 终止；不可考清零）；其余清零 */
+    RS_WCHAR clipText[RS_CLIP_TEXT_MAX + 1u]; /* CLIP_EVENT+CHANGE 且
+                          clipFlags 位 0 置位时剪贴板文本数据本体
+                          （NUL 终止；内嵌 NUL 截首段——剪贴板文本的
+                          NUL 语义就是终结）；未用清零 */
 } RS_POP_MESSAGE;
 
 /* 弹框回执等待上限缺省毫秒数（服务单 #5 成文）：与驱动 AskTimeoutMs
@@ -282,9 +312,10 @@ typedef struct RS_POP_MESSAGE {
 /*     ALLOW<TAB>file|net<TAB>进程<TAB>目标[TAB>prefix|wildcard]       */
 /*     BLOCK<同上> / ASK<同上>      → 增规则：OK 或 ERR<TAB>原因，末行 END */
 /*     DEL<TAB>serial               → 删规则：OK 或 ERR，末行 END      */
-/*     CLIP<TAB>on|off|status       → 剪贴板开关（服务单 #5 占位：回    */
-/*                                    ERR<TAB>not implemented，末行    */
-/*                                    END；剪贴板单接手实装）           */
+/*     CLIP<TAB>on|off|status       → 剪贴板接管开关（issue #6 实装：   */
+/*                                    on/off 一行 OK 或 ERR<TAB>原因；  */
+/*                                    status 一行 1|0（1=接管开），     */
+/*                                    末行 END）                        */
 /*   未知词 → ERR<TAB>unknown request，末行 END。                       */
 /*                                                                    */
 /*   初案词面（issue 成文前的设计形，服务未实装，留档备查）：             */
