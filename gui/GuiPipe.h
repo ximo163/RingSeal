@@ -65,7 +65,9 @@ namespace GuiPipe
     struct LogRow
     {
         RS_U64      serial = 0;
-        RS_U64      time = 0;     /* KeQueryInterruptTime 100ns 计数（见 GuiLogs 头注） */
+        RS_U64      time = 0;     /* Unix epoch 秒（服务侧已换算墙钟——契约注释
+                                     细化成文于 RsProto.h LOG 词条，格式化落点
+                                     见 GuiLogs 头注） */
         RS_U32      pid = 0;
         RS_U32      kind = 0;
         RS_U32      op = 0;

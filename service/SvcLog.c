@@ -306,19 +306,46 @@ SvcLogInterruptToEpochSec(RS_U64 interruptTime100ns)
     return unixSec;
 }
 
+/* QueryInterruptTime 的解析（头注成文——链接面陷阱，CI windows-user
+ * 曾在此红过一次）：该 API 的文档库是 Mincore.lib，kernel32.lib 里
+ * 没有它的导入符号——直链即 LNK2019（__imp_QueryInterruptTime
+ * unresolved）。服务不引非常态库（Mincore.lib 是 umbrella 拆分库，
+ * 产品与内核同名的 kernel32.dll 才是落点），按 Win32 惯例动态解析：
+ * GetModuleHandleW(L"kernel32.dll") + GetProcAddress——kernel32 一定
+ * 已加载（任何 Win32 进程都有它），失败即本计数源缺席（病态面：
+ * 锚按 0 立，换算面病态 0 上桌，不影响拉取/落盘主面）。 */
+typedef VOID(WINAPI *RS_QUERY_INTERRUPT_TIME_FN)(PULONGLONG);
+
+static RS_QUERY_INTERRUPT_TIME_FN
+SvcLogResolveQueryInterruptTime(void)
+{
+    HMODULE kernel32 = GetModuleHandleW(L"kernel32.dll");
+    if (kernel32 == NULL) {
+        return NULL;
+    }
+    return (RS_QUERY_INTERRUPT_TIME_FN)(void *)GetProcAddress(kernel32, "QueryInterruptTime");
+}
+
 /* 采样锚：FileTime 与 QueryInterruptTime 紧邻双取，差值即锚。
  * QueryInterruptTime 返回 VOID（realtimeapiset.h——内核同一计数源
- * 的用户态文档面，无失败通道）；病态面只剩计数为 0 或倒挂，按锚 0
- * 处理（换算面病态 0 上桌，不影响拉取/落盘主面）。 */
+ * 的用户态文档面，无失败通道）；病态面只剩计数为 0、倒挂或符号
+ * 缺席（见 Resolve 头注），按锚 0 处理（换算面病态 0 上桌，
+ * 不影响拉取/落盘主面）。 */
 void
 SvcLogResampleBootAnchor(void)
 {
     FILETIME ft;
     ULONGLONG interrupt100ns = 0;
     RS_U64    fileTime100ns;
+    RS_QUERY_INTERRUPT_TIME_FN queryInterruptTime;
 
+    queryInterruptTime = SvcLogResolveQueryInterruptTime();
+    if (queryInterruptTime == NULL) {
+        gBootEpoch100ns = 0;
+        return;
+    }
     GetSystemTimeAsFileTime(&ft);
-    QueryInterruptTime(&interrupt100ns);
+    queryInterruptTime(&interrupt100ns);
     fileTime100ns = ((RS_U64)ft.dwHighDateTime << 32) | (RS_U64)ft.dwLowDateTime;
     if (interrupt100ns == 0 || fileTime100ns <= (RS_U64)interrupt100ns) {
         gBootEpoch100ns = 0;
