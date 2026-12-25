@@ -56,35 +56,40 @@
  * 每条错误分支有清理。所有慢操作只发生在工作线程（PASSIVE）。
  */
 
-/* 头文件世界（编译面铁律，三轮 CI 同因早停后的定案——机制已按
- * WDK 10.0.x 头原文实证，成文照此不许再错）：
+/* 头文件世界（编译面铁律，四轮 CI 同因早停后的定案——本轮按所有者
+ * 2026-12-25 二版诊断修正，两个独立来源实证钉死）：
  *
  *   本 TU 与 driver/ 其余一切 TU 分灶：不引 RingSeal.h/fltKernel.h——
  *   ws2def 系类型世界与 fltKernel.h 的 ntifs 世界在同一翻译单元内
  *   不可调和（ws2ipdef/in6addr 与 ntifs 系同名定义撞车，attempt 1 已
  *   实证；微软全部 WFP callout 样例——inspect/msnmntr/WFPSampler——
  *   一律以 ntddk.h 开局、从不与 fltKernel.h 同单元，官方即分灶）。
- *   前两轮 CI 的 C2371/C2370/C2040 雪崩（fwpsk.h 2739/3094 起）全是
- *   这堵墙的级联。fwpsk.h 自身会 #include ndis.h/ws2def.h/ws2ipdef.h/
- *   netioapi.h——「必须先手工引 ndis.h」的说法对它不成立（attempt 2
- *   照做依旧同因死，即反证）；真正的修法是**世界分离**。
+ *   世界分离结论正确且保留，本轮唯一病灶是垫片路线本身：
+ *   NetWfpShim.h 的 guard 空转把 ifdef.h 的类型定义全饿死
+ *   （NET_LUID/NDIS_MEDIA_CONNECT_STATE/NET_IF_OPER_STATUS/
+ *   NDIS_IF_COUNTED_STRING 等），ntddndis.h 当场断解析，
+ *   ndis.h(1511) C1046 是断解析的级联——手工复刻 WDK 依赖图是
+ *   打地鼠，垫片路线整体废除。
  *
- *   规范序（本 TU 唯一合法形态）：
- *     #include <ntddk.h>       （纯内核世界底座——微软样例同例）
+ *   规范序（本 TU 唯一合法形态——微软官方 WFP 流层样例 msnmntr
+ *   （Windows-driver-samples network/trans/msnmntr/sys/msnmntr.c，
+ *   与本驱动层族同款）与商用产品 Portmaster 内核件
+ *   （Safing/portmaster windows_kext/）双源实证：无 ndis.h、无垫片、
+ *   无 fltKernel，WFP 头自引它要的一切，ndis/ws2def/ifdef 按 WDK
+ *   自己的依赖图进 KM 口味）：
+ *     #include <ntddk.h>       （纯内核世界底座——msnmntr 同序）
  *     #include <ntstrsafe.h>   （RtlStringCch* 宽串函数）
- *     #include "NetWfpShim.h"  （ws2def/ifdef/inaddr/in6addr 类型
- *        按 WDK 原文逐字预置 + 六头 include guard 预置——fwpsk.h 自引
- *        这几个头时全部空转，类型却已齐备；机制与每条定义的出处见该
- *        头头注）
- *     #include <fwpsk.h>       （callout/classify 面；自引 ndis.h
- *        供给 NET_BUFFER_LIST 族，自引 ws2def 系被 guard 空转）
- *     #include <fwpmk.h>       （管理面，殿后；FWPM_LAYER_* GUID
- *        走 extern 声明，定义在 fwpmk.lib——INITGUID 不得开，开了
- *        本 TU 落第二份定义）
+ *     #include <fwpmk.h>       （管理面先行——msnmntr 序；
+ *        FWPM_LAYER_* GUID 走 extern 声明，定义在 fwpmk.lib——
+ *        INITGUID 不得开，开了本 TU 落第二份定义）
+ *     #include <fwpsk.h>       （callout/classify 面殿后——portmaster
+ *        是 fwpsk 先/fwpmk 后的反序，两序皆有真实成功件，头自管
+ *        依赖；本仓登记取 msnmntr 序）
  *
  *   C4201/C4214（ndis/ws2def 系头的无名结构/位域写法）由工程面统一
  *   关闭（RingSeal.vcxproj 两个配置的 DisableSpecificWarnings——WDK
- *   官方驱动模板标配），只关这两号，/WX 与 Level4 不动。
+ *   官方驱动模板标配，前轮 CI 日志 0 警告已证生效），只关这两号，
+ *   /WX 与 Level4 不动。
  *
  *   跨世界桥接：file 面世界的内核服务（KRules/KLog/KComm/KProcess/
  *   RsIsSystemBypass/gDefaultAction）在本 TU 用手工 extern 声明——
@@ -93,12 +98,11 @@
  *   分支只吃 UCHAR/ULONG64/WCHAR——ntddk.h 全供），两态可安全直引。 */
 #include <ntddk.h>
 #include <ntstrsafe.h>
-#include "NetWfpShim.h"
+#include <fwpmk.h>
 #pragma warning(push)
-#pragma warning(disable:4201)  /* fwpsk/ndis 自带无名 struct/union——样例同例局部关闭 */
+#pragma warning(disable:4201)  /* fwpsk/ndis 自带无名 struct/union——msnmntr 样例同款局部关闭 */
 #include <fwpsk.h>
 #pragma warning(pop)
-#include <fwpmk.h>
 
 #define RS_KERNEL 1
 #include "RsProto.h"
@@ -115,6 +119,32 @@
  * 本 TU 不引 RingSeal.h（世界分离），标签值手工同铺；pooltag 审计
  * 面两世界共享同一标签是有意为之（同属一个驱动）。 */
 #define RS_TAG 'lnRS'
+
+/* ------------------------------------------------------------------ */
+/* 外部服务声明（跨世界桥接——file 面世界的内核服务在本 TU 手工 extern，  */
+/* 签名与 RingSeal.h 逐字一致；类型底座（WCHAR/HANDLE/BOOLEAN/ULONG/    */
+/* RS_U32/RS_KERNEL_ASK）两方共通：ntddk.h + RsProto.h 已供。链接期     */
+/* 解析到 KRules/KLog/KComm/KProcess/RingSeal 各 TU 的定义体。          */
+/* _In_ 系 SAL 注记在 km 头已由 ntddk.h 链路带入，照写即原型完全        */
+/* 一致型声明。                                                        */
+/* ------------------------------------------------------------------ */
+extern RS_U32 gDefaultAction;  /* 服务不可达/超时时的缺省动作（RingSeal.c） */
+
+BOOLEAN KProcessLookup(_In_ HANDLE processId,
+                       _Out_writes_(bufChars) PWSTR buf,
+                       _In_ ULONG bufChars);
+BOOLEAN RsIsSystemBypass(_In_ PCWSTR imagePath);
+BOOLEAN KRulesAdd(_In_ RS_U64 serial, _In_ RS_U32 action, _In_ RS_U32 kind,
+                  _In_ PCWSTR process, _In_ PCWSTR target, _In_ RS_U32 flags);
+LONG    KRulesMatch(_In_ RS_U32 kind, _In_ PCWSTR process, _In_ PCWSTR target);
+BOOLEAN KRuleFromDecision(_In_ RS_U32 decision, _In_ RS_U32 kind,
+                          _In_ PCWSTR process, _In_ PCWSTR target,
+                          _Out_ RS_U32 *action, _Out_ RS_U32 *flags,
+                          _Out_writes_(RS_PROCESS_MAX) PWSTR outProcess,
+                          _Out_writes_(RS_TARGET_MAX) PWSTR outTarget);
+void    KLogAdd(_In_ RS_U32 processId, _In_ RS_U32 kind, _In_ RS_U32 op,
+                _In_ RS_U32 action, _In_ PCWSTR process, _In_ PCWSTR target);
+RS_U32  KCommAsk(_Inout_ RS_KERNEL_ASK *ask);
 
 /* ------------------------------------------------------------------ */
 /* 自家 GUID（v4/v6 各一对：callout 键 + 过滤器键；另加一个子层键）      */
@@ -520,10 +550,16 @@ RsNetFormatTarget (
     values = inFixedValues->incomingValue;
 
     if (inFixedValues->layerId == FWPS_LAYER_ALE_AUTH_CONNECT_V4) {
-        const FWP_VALUE0 *addrV =
-            &values[FWPS_FIELD_ALE_AUTH_CONNECT_V4_IP_REMOTE_ADDRESS].value;
-        const FWP_VALUE0 *portV =
-            &values[FWPS_FIELD_ALE_AUTH_CONNECT_V4_IP_REMOTE_PORT].value;
+        const FWP_VALUE0 *addrV;
+        const FWP_VALUE0 *portV;
+
+        /* valueCount 边界防御：引擎契约上 ALE connect 层 IP_REMOTE_PORT
+         * 恒在，但索引越界检查零成本——病株路径按目标不可知上行 FALSE */
+        if (inFixedValues->valueCount <= FWPS_FIELD_ALE_AUTH_CONNECT_V4_IP_REMOTE_PORT) {
+            return FALSE;
+        }
+        addrV = &values[FWPS_FIELD_ALE_AUTH_CONNECT_V4_IP_REMOTE_ADDRESS].value;
+        portV = &values[FWPS_FIELD_ALE_AUTH_CONNECT_V4_IP_REMOTE_PORT].value;
 
         if (addrV->type != FWP_UINT32) {
             return FALSE;
@@ -531,10 +567,14 @@ RsNetFormatTarget (
         RsNetFormatIpv4(addrV->uint32, ipBuf);
         port = (portV->type == FWP_UINT16) ? portV->uint16 : (USHORT)0;
     } else if (inFixedValues->layerId == FWPS_LAYER_ALE_AUTH_CONNECT_V6) {
-        const FWP_VALUE0 *addrV =
-            &values[FWPS_FIELD_ALE_AUTH_CONNECT_V6_IP_REMOTE_ADDRESS].value;
-        const FWP_VALUE0 *portV =
-            &values[FWPS_FIELD_ALE_AUTH_CONNECT_V6_IP_REMOTE_PORT].value;
+        const FWP_VALUE0 *addrV;
+        const FWP_VALUE0 *portV;
+
+        if (inFixedValues->valueCount <= FWPS_FIELD_ALE_AUTH_CONNECT_V6_IP_REMOTE_PORT) {
+            return FALSE;
+        }
+        addrV = &values[FWPS_FIELD_ALE_AUTH_CONNECT_V6_IP_REMOTE_ADDRESS].value;
+        portV = &values[FWPS_FIELD_ALE_AUTH_CONNECT_V6_IP_REMOTE_PORT].value;
 
         if (addrV->type != FWP_BYTE_ARRAY16_TYPE || addrV->byteArray16 == NULL) {
             return FALSE;
