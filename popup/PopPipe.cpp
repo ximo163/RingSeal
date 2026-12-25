@@ -18,6 +18,19 @@
 
 namespace
 {
+    /* 定长宽域抄录：RS_WCHAR 恒 16 位定宽，按容量截断保 NUL——
+     * 映像路径/文本本体超长宁可截断不可越界（契约铁律）。 */
+    void CopyWide(RS_WCHAR* dst, unsigned capChars, const RS_WCHAR* src)
+    {
+        unsigned n = 0;
+        if (src != NULL)
+        {
+            for (; n + 1 < capChars && src[n] != 0; ++n)
+                dst[n] = src[n];
+        }
+        dst[n] = 0;
+    }
+
     /* 待决 FIFO 容量：服务串行分发（SvcPopupDispatch 一出一进），正常深度
      * 为 0–1；队列只兜「服务抢先连写」的瞬时尖峰。满则弃帧置断开——
      * 与其静默积压让内核全部超时，不如按断线重拉（服务语义支持）。 */
@@ -266,12 +279,42 @@ void PopPipe::SendClipEvent(RS_U32 ownerPid, RS_U32 eventKind, RS_U32 reserved,
     frame.reserved  = reserved;
     if (processImage != NULL)
     {
-        /* 定长域抄录：RS_WCHAR 恒 16 位定宽，按容量截断保 NUL——
-         * 映像路径超长宁可截断不可越界（契约铁律）。 */
-        unsigned n = 0;
-        for (; n + 1 < RS_PROCESS_MAX && processImage[n] != 0; ++n)
-            frame.processImage[n] = processImage[n];
-        frame.processImage[n] = 0;
+        CopyWide(frame.processImage, RS_PROCESS_MAX, processImage);
+    }
+    (void)WriteFrame(&frame);
+}
+
+void PopPipe::SendCtrlVEvent(RS_U32 vk, RS_U32 targetPid, const RS_WCHAR* targetImage)
+{
+    RS_POP_MESSAGE frame;
+    std::memset(&frame, 0, sizeof(frame));
+    frame.msgType       = RS_POP_CLIP_EVENT;
+    frame.eventKind     = RS_CLIP_EVENT_KEY;
+    frame.reserved      = vk;
+    frame.clipTargetPid = targetPid;
+    if (targetImage != NULL)
+    {
+        CopyWide(frame.clipTarget, RS_PROCESS_MAX, targetImage);
+    }
+    (void)WriteFrame(&frame);
+}
+
+void PopPipe::SendChangeEvent(RS_U32 ownerPid, const RS_WCHAR* ownerImage,
+                              const RS_WCHAR* textBody)
+{
+    RS_POP_MESSAGE frame;
+    std::memset(&frame, 0, sizeof(frame));
+    frame.msgType   = RS_POP_CLIP_EVENT;
+    frame.eventKind = RS_CLIP_EVENT_CHANGE;
+    frame.ownerPid  = ownerPid;
+    if (ownerImage != NULL)
+    {
+        CopyWide(frame.processImage, RS_PROCESS_MAX, ownerImage);
+    }
+    if (textBody != NULL)
+    {
+        frame.clipFlags |= 1u; /* 位 0 = 文本本体随帧携带（RsProto.h 成文） */
+        CopyWide(frame.clipText, RS_CLIP_TEXT_MAX + 1u, textBody);
     }
     (void)WriteFrame(&frame);
 }

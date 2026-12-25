@@ -60,10 +60,20 @@ namespace
     }
 
     /* 常驻判定（issue 原文：常驻条件 = 有待决 或 剪贴板接管开；
-     * 「接管开→常驻；关→退出常驻」，开关事实源是服务的 CLIP_MODE 帧）。 */
+     * 「接管开→常驻；关→退出常驻」，开关事实源是服务的 CLIP_MODE 帧）。
+     *
+     * 启动竞态（issue #6 成文细则）：弹框被拉起时接管可能已开，CLIP_MODE
+     * 帧在路上；宽限期内「FramesSeen()==0 且进程年轻」视为常驻待证——
+     * 过早退出会把 CLIP_MODE 留给僵尸，接管面整面瘫痪（无新 ask 就
+     * 再没拉起机会）。宽限内进程活着等帧零成本。 */
     bool ShouldReside()
     {
-        return g_st.hasAsk || PopPipe::ClipMode() != 0;
+        if (g_st.hasAsk || PopPipe::ClipMode() != 0)
+            return true;
+        if (PopPipe::FramesSeen() == 0 &&
+            GetTickCount64() - g_st.startTick < kStartupGraceMs)
+            return true;
+        return false;
     }
 
     /* 渲染帧回调：每帧编排——断线值守、出队新待决、窗口显隐、钩子开关、

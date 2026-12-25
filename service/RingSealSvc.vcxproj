@@ -78,6 +78,7 @@
     <ClCompile Include="SvcRules.c" />
     <ClCompile Include="SvcLog.c" />
     <ClCompile Include="SvcUiPipe.c" />
+    <ClCompile Include="SvcClip.c" />
     <ClCompile Include="..\common\RsRules.c" />
     <ClCompile Include="..\common\RsLog.c" />
   </ItemGroup>

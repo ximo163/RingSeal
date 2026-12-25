@@ -12,6 +12,7 @@
  *
  * 启动序（ServiceMain / 控制台直跑共用 SvcRunBody）：
  *   拼数据目录 → SvcRulesInit（加载 rules.tsv）→ SvcPopupInit →
+ *   SvcClipStart（剪贴板看护线程，issue #6）→
  *   SvcDriverStart（连接驱动 + 收 ask 线程）→ SvcLogStart（拉日志线程）→
  *   SvcUiPipeStart（监听线程）→ 等 gStopEvent → 逆序收尾 join 全部线程
  *
@@ -134,6 +135,7 @@ SvcRunBody(void)
 {
     int rulesOk  = 0;
     int popupOk  = 0;
+    int clipOk   = 0;
     int driverOk = 0;
     int pipeOk   = 0;
 
@@ -150,18 +152,21 @@ SvcRunBody(void)
     }
     rulesOk = SvcRulesInit();
     popupOk = SvcPopupInit();
-    if (rulesOk && popupOk) {
+    clipOk  = SvcClipStart();
+    if (rulesOk && popupOk && clipOk) {
         driverOk = SvcDriverStart();
         pipeOk   = SvcUiPipeStart();
     }
 
-    if (!rulesOk || !popupOk || !driverOk || !pipeOk) {
+    if (!rulesOk || !popupOk || !clipOk || !driverOk || !pipeOk) {
         /* 有模块没起来：全量逆序收尾（Stop/Uninit 系列对未启动
-         * 状态幂等安全；次序与正常收尾同——发送面用户先于驱动散） */
+         * 状态幂等安全；次序与正常收尾同——发送面用户先于驱动散、
+         * 事件递入面先于剪贴板看护散） */
         SvcUiPipeStop();
         SvcLogStopPull();
         SvcDriverStop();
         SvcPopupUninit();
+        SvcClipStop();
         SvcRulesUninit();
         SvcLogStop();
         return ERROR_SERVICE_CANNOT_ACCEPT_CTRL;
@@ -182,13 +187,16 @@ SvcRunBody(void)
     /* 逆序：先停 UI 监听（不再派新连接线程——连接线程是规则变更与
      * 统计查询的入口），再停日志拉取线程（它是驱动口发送面的用户），
      * 再停驱动管理（收 ask 线程收口、关口、销发送面锁）——三口面
-     * 用户尽数散去后驱动模块才收，无锁后用以涉已销锁。弹框与规则
-     * 随后，日志文件最后关（收尾路径上的事件仍尽量落盘——拉取线程
-     * 已停但文件面写到 SvcLogStop 前一直开着）。 */
+     * 用户尽数散去后驱动模块才收，无锁后用以涉已销锁。弹框管道随后
+     * （Uninit join 读取线程——SvcClip 事件递入面的唯一写入者先散），
+     * 再停剪贴板看护（看护线程退出路径清标记还剪贴板白纸），规则随后，
+     * 日志文件最后关（收尾路径上的事件仍尽量落盘——拉取线程已停但
+     * 文件面写到 SvcLogStop 前一直开着）。 */
     SvcUiPipeStop();
     SvcLogStopPull();
     SvcDriverStop();
     SvcPopupUninit();
+    SvcClipStop();
     SvcRulesUninit();
     SvcLogStop();
     return ERROR_SUCCESS;

@@ -1,15 +1,18 @@
 /*
  * RsSvc.h — RingSealSvc.exe 内部声明中心（用户态服务，C11）。
  *
- * 模块划分（issue #5）：
+ * 模块划分（issue #5 + issue #6 扩）：
  *   SvcMain.c   — SCM 骨架：install/uninstall/run 动词 + ServiceMain/Handler；
  *   SvcDriver.c — 驱动通信口管理：连接/重连、FilterGetMessage 收 ask、
  *                 FilterReplyMessage 回执、FilterSendMessage 发送面共享；
  *   SvcPopup.c  — 弹框进程与 \\.\pipe\RingSealPopup 管道：按需拉起、
- *                 REGISTER/ASK/DECISION 分发；
+ *                 REGISTER/ASK/DECISION 分发 + 读取线程收 CLIP_EVENT
+ *                 （issue #6 重构：帧到达不再限分发窗口内）；
  *   SvcRules.c  — 规则表（服务侧带 serial）+ rules.tsv 持久化 + 内核全量同步；
  *   SvcLog.c    — 内核日志拉取落盘 + 服务自身事件 + 内存环（UI 管道 LOG_PULL）；
- *   SvcUiPipe.c — \\.\pipe\RingSealUi 行协议服务端（主界面对接面）。
+ *   SvcUiPipe.c — \\.\pipe\RingSealUi 行协议服务端（主界面对接面）；
+ *   SvcClip.c   — 剪贴板管控（issue #6）：接管开关 + config.tsv 持久化 +
+ *                 内建剪贴板环 + 遮蔽看护 + Ctrl+V 放行窗 + 写入者日志。
  *
  * 线程模型（issue #5）：收 ask（驱动管理线程）、拉日志、UI 管道监听各一个
  * 线程；UI 每次连接再派一个连接线程（一次一个连接，同时至多一个在跑）；
@@ -91,23 +94,68 @@ int  SvcDriverConnected(void);
 /* ------------------------------------------------------------------ */
 /* SvcPopup — 弹框进程与弹框管道                                        */
 /*                                                                      */
-/* 无自有线程：分发全程同步。首 ask 到达时若 popup 未连上则拉起进程       */
-/* （v1 用普通 CreateProcess——服务跑 SYSTEM 而交互用户在会话 1，拉起的     */
-/* 弹框落在会话 0 不可见；CreateProcessAsUser 形留待真机调，限制在此成文）*/
-/* 并等它连管注册；此后各 ask 复用同一连接。读写失败/超时即弃管，下个      */
-/* ask 重新拉起（「断开后有新 ask 再拉起」）。                            */
+/* 线程模型（issue #6 重构）：读取线程一条——帧到达不再限分发窗口内          */
+/* （CLIP_EVENT 在弹框常驻期任意时刻到来：Ctrl+V/变更监视是常驻事件面，     */
+/* 服务只在分发窗口内读管会丢事件、更会因帧流错位把事件帧当 DECISION        */
+/* 消费——两路都是病态）。首 ask 到达时若 popup 未连上则拉起进程并等它连管   */
+/* 注册（v1 用普通 CreateProcess——服务跑 SYSTEM 而交互用户在会话 1，       */
+/* 拉起的弹框落在会话 0 不可见；CreateProcessAsUser 形留待真机调，限制在    */
+/* 此成文）；DECISION 帧按 serial 投递到分发等待位，CLIP_EVENT 帧即收即     */
+/* 转 SvcClipReportEvent。读写失败/超时即弃管，下个 ask 重新拉起（「断开    */
+/* 后有新 ask 再拉起」）。接管开关变更经 SvcPopupNotifyClipMode 推送       */
+/* CLIP_MODE 帧（写面失败弃管——弹框常驻开关事实源以此为准）。              */
 /* ------------------------------------------------------------------ */
 
 /* 初始化弹框模块（创建管实例所需状态，不建管不拉进程）；失败返回 0。 */
 int  SvcPopupInit(void);
 
-/* 收尾：关管句柄（不杀弹框进程——服务停止时弹框进程读管失败自退）。 */
+/* 收尾：关管句柄 + join 读取线程（不杀弹框进程——服务停止时弹框进程
+ * 读管失败自退）。 */
 void SvcPopupUninit(void);
 
-/* 分发一次待决：向弹框写 RS_POP_ASK 并在 timeoutMs 内等 RS_POP_DECISION。
- * 成功返回 decision（RS_DEC_* 六选一）；超时/失败/进程异常返回 0——
- * 调用方按缺省方向折成 *_ONCE 回内核。serial 透传自内核询问。 */
+/* 分发一次待决：向弹框写 RS_POP_ASK 并在 timeoutMs 内等同 serial 的
+ * RS_POP_DECISION 投递。成功返回 decision（RS_DEC_* 六选一）；超时/
+ * 失败/进程异常返回 0——调用方按缺省方向折成 *_ONCE 回内核。serial
+ * 透传自内核询问。 */
 RS_U32 SvcPopupDispatch(const RS_KERNEL_ASK *ask, ULONG timeoutMs);
+
+/* 推送剪贴板接管开关到弹框（CLIP_MODE 帧）：未连接不动作（弹框上线
+ * 注册时由服务补推当前值——REGISTER 处理路径成文）。返回是否写出。 */
+int  SvcPopupNotifyClipMode(RS_U32 mode);
+
+/* ------------------------------------------------------------------ */
+/* SvcClip — 剪贴板管控（issue #6）                                      */
+/*                                                                      */
+/* 平台边界（issue 原文诚实口径）：Windows 公共 API 枚举不了「谁在读取」    */
+/* 剪贴板——v1 记录全部写入者（popup 变更监视 + GetClipboardOwner 进程）；  */
+/* 读取者因平台无公共观测面不追踪，但接管开启后外部读到的是标记而非真实     */
+/* 内容，安全目的已达成。会话 0 限制：钩子/监听住在 popup 常驻，服务只在    */
+/* 会话 0 做剪贴板写入与开关管理。                                        */
+/*                                                                      */
+/* 线程模型：看护线程一条（~500ms 节拍）——遮蔽写/放行发布/收口重遮全在      */
+/* 这一处（单写者无竞争）；事件递入（SvcClipReportEvent）只翻标志抄小       */
+/* 缓冲。开关控制面（SvcClipSetMode）只翻原子 + 写 config.tsv + 日志，     */
+/* 遮蔽/清标记由看护线程下一拍边沿完成——控制面零阻塞。                     */
+/* ------------------------------------------------------------------ */
+
+/* 注册私有格式 + 加载 config.tsv 开关 + 拉起看护线程。失败返回 0。 */
+int  SvcClipStart(void);
+
+/* 停看护线程（退出路径内清标记——服务散了不留遮蔽挡用户）。幂等。
+ * 调用时序约束：弹框管道（SvcPopupUninit join 读取线程——本模块
+ * 事件递入面的唯一写入者）必须先散，否则递入面撞上已销临界区。 */
+void SvcClipStop(void);
+
+/* 接管开关（UI 管道 CLIP on|off 的落点）：翻原子 + 持久化 config.tsv +
+ * 日志；恒返回 1（失败面只有 config 写败——日志如实记，开关本身仍翻）。 */
+int  SvcClipSetMode(int on);
+
+/* 当前开关状态（CLIP status / STATUS 应答面）：1=接管开 0=关。 */
+int  SvcClipStatus(void);
+
+/* 剪贴板事件递入（SvcPopup 读取线程 → 本模块）：按「最近一次」合并
+ * 进事件槽，看护线程拍面消费。frame 契约见 RsProto.h CLIP_EVENT 段。 */
+void SvcClipReportEvent(const RS_POP_MESSAGE *frame);
 
 /* ------------------------------------------------------------------ */
 /* SvcRules — 规则表 + 持久化 + 内核同步                                 */

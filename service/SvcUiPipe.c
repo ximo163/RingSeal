@@ -3,7 +3,8 @@
  *
  * 协议契约成文于 common/RsProto.h 尾部——两端一份契约，本文件照它实现
  * 服务端，不改两处。词面：STATUS / RULES / LOG<n> / ALLOW|BLOCK|ASK /
- * DEL<serial> / CLIP（占位 not implemented）；响应以单独一行 END 收尾。
+ * DEL<serial> / CLIP<on|off|status>（issue #6 实装——#5 的占位已换真实现）；
+ * 响应以单独一行 END 收尾。
  *
  * 连接模型（issue 明定一次一个连接 + 请求/响应）：
  *   监听线程循环：建实例 → overlapped ConnectNamedPipe（stop 并听）→
@@ -379,6 +380,40 @@ SvcUiHandleDel(HANDLE pipe, HANDLE ioEvent, char *line)
     return SvcUiWriteStr(pipe, ioEvent, "OK\nEND\n");
 }
 
+/* CLIP<TAB>on|off|status（issue #6 实装）：on/off 翻开关（持久化
+ * config.tsv + 日志 + 推送弹框 CLIP_MODE）回 OK；status 回一行 1|0。 */
+static int
+SvcUiHandleClip(HANDLE pipe, HANDLE ioEvent, char *line)
+{
+    char *fields[2];
+    int   nf;
+
+    nf = SvcUiSplitTabs(line, fields, 2);
+    if (nf < 2 || fields[1][0] == '\0') {
+        return SvcUiWriteStr(pipe, ioEvent, "ERR\tclip needs on|off|status\nEND\n");
+    }
+
+    if (strcmp(fields[1], "status") == 0) {
+        char buf[32];
+
+        sprintf_s(buf, sizeof(buf), "%u\nEND\n",
+                  (unsigned int)(SvcClipStatus() ? 1 : 0));
+        return SvcUiWriteStr(pipe, ioEvent, buf);
+    }
+
+    if (strcmp(fields[1], "on") == 0 || strcmp(fields[1], "off") == 0) {
+        int on = (fields[1][0] == 'o' && fields[1][1] == 'n') ? 1 : 0;
+
+        (void)SvcClipSetMode(on);
+        /* 推送弹框 CLIP_MODE（常驻开关事实源——弹框未连接时不动作，
+         * 上线 REGISTER 路径会补推当前值） */
+        (void)SvcPopupNotifyClipMode((RS_U32)SvcClipStatus());
+        return SvcUiWriteStr(pipe, ioEvent, "OK\nEND\n");
+    }
+
+    return SvcUiWriteStr(pipe, ioEvent, "ERR\tclip needs on|off|status\nEND\n");
+}
+
 /* 单条请求分派。line 会被原地切碎（SvcUiSplitTabs 语义）——词面比较先行。 */
 static int
 SvcUiHandleRequest(HANDLE pipe, HANDLE ioEvent, char *line)
@@ -420,8 +455,12 @@ SvcUiHandleRequest(HANDLE pipe, HANDLE ioEvent, char *line)
         return SvcUiHandleDel(pipe, ioEvent, copy);
     }
     if (strncmp(line, "CLIP", 4) == 0 && (line[4] == '\t' || line[4] == '\0')) {
-        /* 剪贴板面占位（issue 明定）：剪贴板单接手实装 */
-        return SvcUiWriteStr(pipe, ioEvent, "ERR\tnot implemented\nEND\n");
+        /* 剪贴板接管开关（issue #6 实装——#5 的 not implemented 占位
+         * 已换真实现）。复制一份再切：SplitTabs 原地切碎语义 */
+        char copy[RS_UI_LINE_MAX];
+
+        strcpy_s(copy, sizeof(copy), line);
+        return SvcUiHandleClip(pipe, ioEvent, copy);
     }
 
     return SvcUiWriteStr(pipe, ioEvent, "ERR\tunknown request\nEND\n");
