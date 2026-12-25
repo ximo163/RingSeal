@@ -308,7 +308,14 @@ typedef struct RS_POP_MESSAGE {
 /*                                    每行一条：serial<TAB>time<TAB>pid */
 /*                                    <TAB>kind<TAB>op<TAB>action<TAB>  */
 /*                                    process<TAB>target（字段序同      */
-/*                                    RS_KERNEL_LOG 声明序），末行 END */
+/*                                    RS_KERNEL_LOG 声明序），末行 END； */
+/*                                    time 语义注释细化（不改字段不改   */
+/*                                    语义——把早已成文的「服务侧换算墙钟」*/
+/*                                    落到词面）：Unix epoch 秒（服务   */
+/*                                    把内核 KeQueryInterruptTime 的    */
+/*                                    100ns 计数换算后上桌——界面的      */
+/*                                    「时间」列直接本地格式化即可，    */
+/*                                    两端都免再换算）                 */
 /*     ALLOW<TAB>file|net<TAB>进程<TAB>目标[TAB>prefix|wildcard]       */
 /*     BLOCK<同上> / ASK<同上>      → 增规则：OK 或 ERR<TAB>原因，末行 END */
 /*     DEL<TAB>serial               → 删规则：OK 或 ERR，末行 END      */
