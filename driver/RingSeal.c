@@ -39,10 +39,23 @@ RsFilterUnload (
 #endif
 
 /* ------------------------------------------------------------------ */
-/* 操作表：基础设施阶段不挂 IRP 回调——文件拦截面是后续功能单，           */
-/* 本单交付它要踩的地基。唯一表项即 IRP_MJ_OPERATION_END。               */
+/* 操作表（issue #3 文件拦截面）：三个 IRP_MJ 挂 pre-op，post 全空       */
+/* （不需要完成后处理——决策全在 pre 面给出）。CREATE 拦读写意图打开，    */
+/* WRITE 复查已开文件写，SET_INFORMATION 拦改名/删除/基础属性修改。      */
 /* ------------------------------------------------------------------ */
 CONST FLT_OPERATION_REGISTRATION RsCallbacks[] = {
+    { IRP_MJ_CREATE,
+      0,
+      RsPreCreate,
+      NULL },
+    { IRP_MJ_WRITE,
+      0,
+      RsPreWrite,
+      NULL },
+    { IRP_MJ_SET_INFORMATION,
+      0,
+      RsPreSetInfo,
+      NULL },
     { IRP_MJ_OPERATION_END }
 };
 

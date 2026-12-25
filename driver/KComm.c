@@ -423,13 +423,30 @@ KCommAsk (
         return gDefaultAction == RS_ACTION_BLOCK ? RS_DEC_BLOCK_ONCE : RS_DEC_ALLOW_ONCE;
     }
 
-    if (reply.decision == RS_ACTION_BLOCK) {
+    /* 回执折叠（file 面，issue #3）：服务 RS_KERNEL_REPLY.decision 槽
+     * 直送弹框六决策 RS_DEC_*（契约复用，取舍见 RingSeal.h KCommAsk 注）。
+     * 六决策域内原样带回调用方（ALL/TARGET 的落规则在 FileOps.c）；
+     * 契约外的值不落回执面——按 allow 折叠（与「未问成」同方向，
+     * 病态服务不改变放行语义）。blocked 统计口径不变：回执最终含
+     * 禁止语义（BLOCK_ONCE/BLOCK_ALL/BLOCK_TARGET）即计——ALL/TARGET
+     * 落常驻规则，后续同类访问走规则命中 block 不再问，统计计入
+     * 首次；动作执行口径在 FileOps.c 按同谓词折算，两侧一致。 */
+    switch (reply.decision) {
+    case RS_DEC_ALLOW_ONCE:
+        return RS_DEC_ALLOW_ONCE;
+    case RS_DEC_BLOCK_ONCE:
+    case RS_DEC_BLOCK_ALL:
+    case RS_DEC_BLOCK_TARGET:
         if (ask->kind == RS_KIND_NET) {
             InterlockedIncrement64(&gStats.netBlocked);
         } else {
             InterlockedIncrement64(&gStats.fileBlocked);
         }
-        return RS_DEC_BLOCK_ONCE;
+        return reply.decision;
+    case RS_DEC_ALLOW_ALL:
+    case RS_DEC_ALLOW_TARGET:
+        return reply.decision;
+    default:
+        return RS_DEC_ALLOW_ONCE;
     }
-    return RS_DEC_ALLOW_ONCE;
 }
