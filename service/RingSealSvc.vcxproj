@@ -39,29 +39,50 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
       <WarningLevel>Level4</WarningLevel>
+      <!-- _CRT_SECURE_NO_WARNINGS：fopen/_wfopen 是有意使用——便携核心
+           common/RsLog.c 须 gcc 可编（fopen_s 非跨平台），SvcRules 须
+           宽路径 _wfopen；ui-base 同款既定做法，CI 日志不收 C4996 噪音。 -->
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);..\common</AdditionalIncludeDirectories>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
+      <!-- 滤波器管理用户态 API（FilterConnectCommunicationPort 等）的
+           导入库名是 fltlib.lib 不是 fltuser.lib——fltuser.lib 是 XP 时代
+           旧名，现代 Windows Kits 里已不存在（Microsoft Learn 的
+           FilterConnectCommunicationPort/FilterSendMessage 页与微软官方
+           Windows-driver-samples scanner user 样例均为 fltLib.lib，零
+           附加库目录；fltlib.dll 是系统 DLL）。fltlib.lib 在标准 SDK 的
+           um 库目录里（Vista 起每版皆然），默认链接路径即有——无需
+           AdditionalLibraryDirectories。 -->
+      <AdditionalDependencies>%(AdditionalDependencies);fltlib.lib</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <WarningLevel>Level4</WarningLevel>
+      <PreprocessorDefinitions>_CRT_SECURE_NO_WARNINGS;%(PreprocessorDefinitions)</PreprocessorDefinitions>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);..\common</AdditionalIncludeDirectories>
       <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
+      <AdditionalDependencies>%(AdditionalDependencies);fltlib.lib</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="main.c" />
+    <ClCompile Include="SvcMain.c" />
+    <ClCompile Include="SvcDriver.c" />
+    <ClCompile Include="SvcPopup.c" />
+    <ClCompile Include="SvcRules.c" />
+    <ClCompile Include="SvcLog.c" />
+    <ClCompile Include="SvcUiPipe.c" />
     <ClCompile Include="..\common\RsRules.c" />
     <ClCompile Include="..\common\RsLog.c" />
   </ItemGroup>
   <ItemGroup>
+    <ClInclude Include="RsSvc.h" />
     <ClInclude Include="..\common\RsProto.h" />
     <ClInclude Include="..\common\RsRules.h" />
     <ClInclude Include="..\common\RsLog.h" />
