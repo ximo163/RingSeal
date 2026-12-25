@@ -56,46 +56,74 @@
  * 每条错误分支有清理。所有慢操作只发生在工作线程（PASSIVE）。
  */
 
-/* 头文件序（编译面铁律，CI 红过一次，成文防回退）：
+/* 头文件序（编译面铁律，两轮 CI 同因早停后成文，照此不许再错）：
  *
- *   红线：禁引用户态套接字头 ws2ipdef.h/in6addr.h（attempt 1 即栽在
- *   此）——CI 日志里 fwpsk.h 3094+ 行的 UCHAR/IPPROTO/WSACMSGHDR/
- *   IF_INDEX 大面积重定义（C2371/C2143 雪崩）全是这两个用户态头在
- *   fltKernel.h（ntifs 系）之后进入同一翻译单元引爆的：它们的定义
- *   不遵守内核类型守卫，与 ntifs/wdm 系已落位的同名类型撞车。
- *   本文件目标串手工格式化（RsNetFormatIpv4/6），IN6_ADDR/SOCKADDR
- *   等套接字类型一个都用不到，用户态头本就是多余引入。
+ *   规范序（碰 WFP 的每个 TU 都照此）：
+ *     #include "RingSeal.h"   （fltKernel.h/ntstrsafe/契约层世界）
+ *     #include <ndis.h>       （WFP 头的硬前置）
+ *     #include <fwpsk.h>     （callout/classify 面）
+ *     #include <fwpmk.h>     （管理面，殿后）
  *
- *   正面对照（全部可编译的 WFP callout 驱动同构）：WinDivert 用
- *   ntifs/ntddk → fwpsk/fwpmk、msnmntr 用 ntddk → fwpmk/fwpsk，
- *   均不引任何用户态套接字头即干净编译——内核基础头（含 fltKernel
- *   的 ntifs 系）与 fwps 系同单元可共存，唯一的起火点就是用户态
- *   套接字头入场。本文件只取 fwpsk 的 classify/注册面与 fwpmk 的
- *   管理面（FWPM_FILTER1/FWPM_CALLOUT0/FWPM_LAYER_*、FwpmEngineOpen
- *   一线），不用传输注入 API、不碰 WSACMSGHDR/IF_INDEX 类型，
- *   故 fwpmk + fwpsk 两件自足（与 WinDivert 同配置），ndis/netioddk
- *   一线不需要。fwpmk 在前对齐 msnmntr/WFPSampler 两例——管理面
- *   类型先行不依赖 callout 面运行时结构。 */
+ *   为什么 ndis.h 必须在 fwpsk.h 之前：fwpsk.h 大量使用 ndis.h 的
+ *   NET_BUFFER_LIST 族类型（FwpsCompleteOperation0 的 netBufferList
+ *   形参、注入/流层的一线声明），且自身不包含 ndis.h——缺了它，
+ *   fwpsk.h 2739 行起即 PNET_BUFFER_LIST「name in formal parameter
+ *   list illegal」，其后 UCHAR/IPPROTO/UINT64/PVOID 系（3094 行起）
+ *   全是同一解析错位的级联（C2371/C2143 雪崩）。attempt 1/2 两轮 CI
+ *   同因死在此；上一轮「fwpmk+fwpsk 两件自足、ndis 不需要」的判定
+ *   已被证伪，废弃。
+ *
+ *   ndis.h 的无名 struct/union（C4201）与位域类型（C4214）在
+ *   /W4+/WX 下由工程面统一关闭（RingSeal.vcxproj 两个配置的
+ *   DisableSpecificWarnings 4201;4214——WDK 官方驱动模板的标配），
+ *   只关这几号，不整体关 /WX、不降警告级别。
+ *
+ *   红线（attempt 1 栽过，保持有效）：禁引用户态套接字头
+ *   ws2ipdef.h/in6addr.h——它们的定义不遵守内核类型守卫，与
+ *   fltKernel.h（ntifs 系）已落位的同名类型撞车。本文件目标串
+ *   手工格式化（RsNetFormatIpv4/6），IN6_ADDR/SOCKADDR 等套接字
+ *   类型一个都用不到，用户态头本就是多余引入。 */
 #include "RingSeal.h"
-#include <fwpmk.h>
+#include <ndis.h>
 #include <fwpsk.h>
+#include <fwpmk.h>
 
-/* INITGUID 不得开——fwpsk.h 自带 FWPM_LAYER_* 与 FWP_ACTION_* 常量的
- * extern 声明；本文件只用不定义。callout/filter 的四个 GUID 是自家
+/* RPC_C_AUTHN_WINNT：FwpmEngineOpen0 的认证服务参数取值。该常量的
+ * 正主在 rpcdce.h（RPC 面头），fwpmk.h 的包含链是否带它随 WDK
+ * 版本而异——守卫式兜底：头里已有则不重定义，没有则本地定义同值。
+ * （官方 WFP 驱动样例即以裸值 10 调 FwpmEngineOpen0，此处守卫同名
+ * 化，语义一致。） */
+#ifndef RPC_C_AUTHN_WINNT
+#define RPC_C_AUTHN_WINNT 10
+#endif
+
+/* INITGUID 不得开——fwpmk.h 里 FWPM_LAYER_* 走 DEFINE_GUID 的 extern
+ * 声明（定义在 fwpmk.lib，工程面已挂该库），本文件只用不定义；开了
+ * INITGUID 会在本 TU 落第二份定义。FWP_ACTION_* 是 fwptypes.h 的
+ * #define 常量，与 GUID 无关。callout/filter/sublayer 的 GUID 是自家
  * 私钥（任意固定值即可，重启稳定即可——动态过滤器不存活跨重启），
  * 字面量手工铺。 */
 
 /* ------------------------------------------------------------------ */
-/* 自家 GUID（v4/v6 各一对：callout 键 + 过滤器键）                      */
+/* 自家 GUID（v4/v6 各一对：callout 键 + 过滤器键；另加一个子层键）      */
+/*   不可加 const：FWPS_CALLOUT1.calloutKey 是 GUID*（非 const 指针，   */
+/*   fwpsk.h 原样如此）——const GUID 取址喂它在 C 模式下是 C4090       */
+/*   （/W4+/WX 即错误）。GUID 统一按可写全局铺：取地址喂 const GUID*   */
+/*   形参（Fwpm*DeleteByKey0 系）永远合法，反向才非法。               */
 /* ------------------------------------------------------------------ */
-static const GUID RS_CALLOUT_CONNECT_V4 =
+static GUID RS_CALLOUT_CONNECT_V4 =
     { 0x5F2E4A81, 0x3C6D, 0x4B7E, { 0x9A, 0x10, 0x7E, 0x51, 0xA1, 0xC2, 0xD3, 0x01 } };
-static const GUID RS_CALLOUT_CONNECT_V6 =
+static GUID RS_CALLOUT_CONNECT_V6 =
     { 0x5F2E4A82, 0x3C6D, 0x4B7E, { 0x9A, 0x10, 0x7E, 0x51, 0xA1, 0xC2, 0xD3, 0x02 } };
-static const GUID RS_FILTER_CONNECT_V4 =
+static GUID RS_FILTER_CONNECT_V4 =
     { 0x5F2E4A83, 0x3C6D, 0x4B7E, { 0x9A, 0x10, 0x7E, 0x51, 0xA1, 0xC2, 0xD3, 0x03 } };
-static const GUID RS_FILTER_CONNECT_V6 =
+static GUID RS_FILTER_CONNECT_V6 =
     { 0x5F2E4A84, 0x3C6D, 0x4B7E, { 0x9A, 0x10, 0x7E, 0x51, 0xA1, 0xC2, 0xD3, 0x04 } };
+/* 子层键：过滤器必须挂在已存在的子层上——FwpmFilterAdd0 对不存在的
+ * subLayerKey 直接拒绝（引擎无「默认子层」兜底），NetStart 在加
+ * 过滤器前 FwpmSubLayerAdd0 落子层（官方样例 msnmntr/inspect 同构）。 */
+static GUID RS_SUBLAYER_NET =
+    { 0x5F2E4A85, 0x3C6D, 0x4B7E, { 0x9A, 0x10, 0x7E, 0x51, 0xA1, 0xC2, 0xD3, 0x05 } };
 
 /* 再授权去重窗口（毫秒）：同一 (进程,目标) 在该窗口内已挂起/已问过，
  * 重授权 classify 即时放行（见文件头注「再授权旁路」）。取值对齐
@@ -158,6 +186,7 @@ static BOOLEAN     gNetCalloutRegisteredV4;
 static BOOLEAN     gNetCalloutRegisteredV6;
 static BOOLEAN     gNetCalloutAddedV4; /* FwpmCalloutAdd0 成功位 */
 static BOOLEAN     gNetCalloutAddedV6;
+static BOOLEAN     gNetSublayerAdded;  /* FwpmSubLayerAdd0 成功位 */
 static BOOLEAN     gNetFilterAddedV4;  /* FwpmFilterAdd0 成功位 */
 static BOOLEAN     gNetFilterAddedV6;
 static BOOLEAN     gNetEngineOpen;
@@ -636,9 +665,11 @@ RsNetCompletePend (
      * 两路结论同源同序。 */
     RsNetInflightAdd(pend->process, pend->target, finalAction);
 
-    /* 被问且最终禁止的访问入日志（与 file 面同例：放行不记防刷屏） */
-    if (asked && finalAction == RS_ACTION_BLOCK) {
-        KLogAdd(pend->processId, RS_KIND_NET, 0, RS_ACTION_BLOCK,
+    /* 被弹框的访问入日志（issue #4 明令「被拦与被问 KLogAdd」；action
+     * 取本次实际执行的动作——与 file 面同例，含超时/不可达回落折成的
+     * 缺省动作；规则命中面在 classify 体内已另行入日志）。 */
+    if (asked) {
+        KLogAdd(pend->processId, RS_KIND_NET, 0, finalAction,
                 pend->process, pend->target);
     }
 
@@ -950,8 +981,9 @@ RsNetNotify (
 /* ------------------------------------------------------------------ */
 /* NetStart：控制设备对象（WFP 注册锚）→ 工作线程 → 引擎会话 →          */
 /* callout 注册（v4/v6 各一）→ FwpmCalloutAdd0（把 callout 对象加进     */
-/* 引擎，层绑定在 applicableLayer）→ FwpmFilterAdd0 两个过滤器指向      */
-/* callout。                                                            */
+/* 引擎，层绑定在 applicableLayer）→ FwpmSubLayerAdd0（子层，见 GUID    */
+/* 块头注：过滤器必须挂在已存在的子层上）→ FwpmFilterAdd0 两个过滤器   */
+/* 指向 callout。                                                       */
 /*                                                                      */
 /* 设备对象成文：FwpsCalloutRegister1 需要「调用方驱动创建的设备        */
 /* 对象」作注册锚（引擎在锚对象上持引用——锚在则 callout 可解注册，      */
@@ -961,10 +993,12 @@ RsNetNotify (
 /* 纯作注册锚，NetStop 最后回收。                                        */
 /*                                                                      */
 /* 次序成文：先注册（FwpsCalloutRegister1）再添加（FwpmCalloutAdd0）     */
-/* 再过滤器——MSDN 明序。filter 引用未注册的 callout 时按 BLOCK 处理      */
-/* （fail-closed 但语义混沌），注册先行保证过滤器一生效就是真判定。      */
+/* 再子层再过滤器——MSDN 明序。filter 引用未注册的 callout 时按 BLOCK    */
+/* 处理（fail-closed 但语义混沌），注册先行保证过滤器一生效就是真判定； */
+/* 子层先行同理——引擎拒挂不存在子层的过滤器。                           */
 /* 工作线程在注册前起——callout 一注册即可能被调，线程必须在之前就绪。    */
-/* 任一步失败按逆序清掉已完成的步。                                      */
+/* 任一步失败按逆序清掉已完成的步（fail_drain 排空在途挂起后才许解注册 */
+/* callout——启动失败不豁免卸载安全铁律，理由见该标头注）。              */
 /* ------------------------------------------------------------------ */
 NTSTATUS
 NetStart (
@@ -974,6 +1008,7 @@ NetStart (
     NTSTATUS      status;
     FWPS_CALLOUT1 callout;
     FWPM_CALLOUT0 mcallout;
+    FWPM_SUBLAYER0 msublayer;
     FWPM_FILTER0  mfilter;
     OBJECT_ATTRIBUTES oa;
     HANDLE        threadHandle = NULL;
@@ -994,6 +1029,7 @@ NetStart (
     gNetCalloutRegisteredV6 = FALSE;
     gNetCalloutAddedV4 = FALSE;
     gNetCalloutAddedV6 = FALSE;
+    gNetSublayerAdded = FALSE;
     gNetFilterAddedV4 = FALSE;
     gNetFilterAddedV6 = FALSE;
     gNetInitialized = TRUE;   /* 总闸最后落——此后 NetStop 对半启动态
@@ -1041,7 +1077,7 @@ NetStart (
     status = FwpmEngineOpen0(NULL, RPC_C_AUTHN_WINNT, NULL, NULL,
                              &gNetEngineHandle);
     if (!NT_SUCCESS(status)) {
-        goto fail_thread;
+        goto fail_drain;
     }
     gNetEngineOpen = TRUE;
 
@@ -1054,7 +1090,7 @@ NetStart (
     callout.flowDeleteFn = NULL;
     status = FwpsCalloutRegister1(gNetDeviceObject, &callout, &gNetCalloutIdV4);
     if (!NT_SUCCESS(status)) {
-        goto fail_engine;
+        goto fail_drain;
     }
     gNetCalloutRegisteredV4 = TRUE;
 
@@ -1065,7 +1101,7 @@ NetStart (
     mcallout.applicableLayer = FWPM_LAYER_ALE_AUTH_CONNECT_V4;
     status = FwpmCalloutAdd0(gNetEngineHandle, &mcallout, NULL, NULL);
     if (!NT_SUCCESS(status)) {
-        goto fail_unregister_v4;
+        goto fail_drain;
     }
     gNetCalloutAddedV4 = TRUE;
 
@@ -1078,7 +1114,7 @@ NetStart (
     callout.flowDeleteFn = NULL;
     status = FwpsCalloutRegister1(gNetDeviceObject, &callout, &gNetCalloutIdV6);
     if (!NT_SUCCESS(status)) {
-        goto fail_callout_v4;
+        goto fail_drain;
     }
     gNetCalloutRegisteredV6 = TRUE;
 
@@ -1089,9 +1125,26 @@ NetStart (
     mcallout.applicableLayer = FWPM_LAYER_ALE_AUTH_CONNECT_V6;
     status = FwpmCalloutAdd0(gNetEngineHandle, &mcallout, NULL, NULL);
     if (!NT_SUCCESS(status)) {
-        goto fail_unregister_v6;
+        goto fail_drain;
     }
     gNetCalloutAddedV6 = TRUE;
+
+    /* ---- 子层：过滤器必须挂在已存在的子层上（引擎对不存在的
+     * subLayerKey 拒加过滤器、无默认子层兜底——见 GUID 块头注）。
+     * 加在过滤器之前、callout 之后（子层是纯管理面对象，不依赖
+     * callout 注册位；过滤器引用它所以它必须先行）。weight 取 0：
+     * 子层 weight 只参与「无过滤器命中时的缺省动作仲裁」，本面
+     * 过滤器空条件恒命中、判定永远由 callout 给出，不走缺省面。 ---- */
+    RtlZeroMemory(&msublayer, sizeof(msublayer));
+    msublayer.subLayerKey = RS_SUBLAYER_NET;
+    msublayer.displayData.name = L"RingSeal Net Sublayer";
+    msublayer.displayData.description = L"RingSeal outbound connect control sublayer";
+    msublayer.weight = 0;
+    status = FwpmSubLayerAdd0(gNetEngineHandle, &msublayer, NULL);
+    if (!NT_SUCCESS(status)) {
+        goto fail_drain;
+    }
+    gNetSublayerAdded = TRUE;
 
     /* ---- 过滤器：v4/v6 各一，CALLOUT_TERMINATING 指向自家 callout，
      * 空条件（全部连接）、auto-weight、动态对象（会话关闭即消失，
@@ -1099,6 +1152,7 @@ NetStart (
     RtlZeroMemory(&mfilter, sizeof(mfilter));
     mfilter.filterKey           = RS_FILTER_CONNECT_V4;
     mfilter.layerKey            = FWPM_LAYER_ALE_AUTH_CONNECT_V4;
+    mfilter.subLayerKey         = RS_SUBLAYER_NET;
     mfilter.displayData.name    = L"RingSeal Connect Filter V4";
     mfilter.displayData.description = L"Route outbound IPv4 connects through RingSeal callout";
     mfilter.action.type         = FWP_ACTION_CALLOUT_TERMINATING;
@@ -1107,13 +1161,15 @@ NetStart (
     mfilter.numFilterConditions = 0;
     status = FwpmFilterAdd0(gNetEngineHandle, &mfilter, NULL, NULL);
     if (!NT_SUCCESS(status)) {
-        goto fail_callout_v6;
+        goto fail_sublayer;   /* V4 过滤器未建成；子层已建成须先于
+                               * callout 面清理（逆序），落 fail_sublayer */
     }
     gNetFilterAddedV4 = TRUE;
 
     RtlZeroMemory(&mfilter, sizeof(mfilter));
     mfilter.filterKey           = RS_FILTER_CONNECT_V6;
     mfilter.layerKey            = FWPM_LAYER_ALE_AUTH_CONNECT_V6;
+    mfilter.subLayerKey         = RS_SUBLAYER_NET;
     mfilter.displayData.name    = L"RingSeal Connect Filter V6";
     mfilter.displayData.description = L"Route outbound IPv6 connects through RingSeal callout";
     mfilter.action.type         = FWP_ACTION_CALLOUT_TERMINATING;
@@ -1130,11 +1186,41 @@ NetStart (
 
     /* ---- 启动失败回滚（逆序）。失败点的对象还没建——goto 落位
      * 保证只清已建成的步：标签次序即逆序，每步先落进自己的清理
-     * 再顺序下穿。删除/解注册调用幂等安全位由各 BOOLEAN 闸控 ---- */
+     * 再顺序下穿；fail_drain 钉在 callout 面清理之前——排空先于
+     * 解注册，见该标头注。删除/解注册调用幂等安全位由各 BOOLEAN
+     * 闸控 ---- */
 fail_filter_v4:
     if (gNetFilterAddedV4) {
         (void)FwpmFilterDeleteByKey0(gNetEngineHandle, &RS_FILTER_CONNECT_V4);
         gNetFilterAddedV4 = FALSE;
+    }
+fail_sublayer:
+    if (gNetSublayerAdded) {
+        /* 子层此刻已无过滤器引用（上方各步已删净）——删子层合法 */
+        (void)FwpmSubLayerDeleteByKey0(gNetEngineHandle, &RS_SUBLAYER_NET);
+        gNetSublayerAdded = FALSE;
+    }
+fail_drain:
+    /* 排空 + 撤工作线程——**必须先于 callout 解注册**（与 NetStop 同
+     * 序同因，理由见 NetStop 头注）：失败点若落在首个过滤器已添加
+     * 之后，可能有 classify 已挂起在途（连接流入与后续步失败之间的
+     * 窗口）；引擎握着 pended operation 对 callout 的引用，在途完成
+     * 前解注册，完成面落进已卸代码即蓝屏。此刻过滤器已删净（上方
+     * 各步）——classify 源头已断，排空必收敛。失败点在过滤器添加
+     * 之前时零在途，drain 事件初始即置位，等待零成本直过；此时
+     * KComm 尚未建立（KCommInit 在 NetStart 之后），在途履行只会走
+     * 缺省回落、必速决，无卡等。中部各失败点统一落此标：下方 callout
+     * 面/引擎面的清理由各自 BOOLEAN 闸守，先排空再依次下穿，次序
+     * 不因失败点不同而变形。 */
+    if (gNetWorkerThread != NULL) {
+        InterlockedExchange(&gNetStopping, 1);
+        (void)KeWaitForSingleObject(&gNetDrainEvent, Executive, KernelMode,
+                                    FALSE, NULL);
+        KeSetEvent(&gNetExitEvent, IO_NO_INCREMENT, FALSE);
+        (void)KeWaitForSingleObject(gNetWorkerThread, Executive, KernelMode,
+                                    FALSE, NULL);
+        ObDereferenceObject(gNetWorkerThread);
+        gNetWorkerThread = NULL;
     }
 fail_callout_v6:
     if (gNetCalloutAddedV6) {
@@ -1161,14 +1247,6 @@ fail_engine:
         (void)FwpmEngineClose0(gNetEngineHandle);
         gNetEngineOpen = FALSE;
     }
-fail_thread:
-    if (gNetWorkerThread != NULL) {
-        KeSetEvent(&gNetExitEvent, IO_NO_INCREMENT, FALSE);
-        (void)KeWaitForSingleObject(gNetWorkerThread, Executive, KernelMode,
-                                    FALSE, NULL);
-        ObDereferenceObject(gNetWorkerThread);
-        gNetWorkerThread = NULL;
-    }
 fail_device:
     if (gNetDeviceObject != NULL) {
         IoDeleteDevice(gNetDeviceObject);
@@ -1194,9 +1272,11 @@ fail_device:
 /*      线程对象引用收编。                                               */
 /*   5. FwpsCalloutUnregisterById0（v4/v6）：此刻无任何在途引用，        */
 /*      解注册干净返回。                                                 */
-/*   6. FwpmCalloutDeleteByKey0 + 引擎会话关闭：管理面对象逆序           */
-/*      回收（callout 对象先删，会话最后关——会话关闭会连带清掉           */
-/*      本会话残留的动态对象，但显式删除让失败面可见）。                 */
+/*   6. FwpmCalloutDeleteByKey0 + 子层删除 + 引擎会话关闭：管理面       */
+/*      对象逆序回收（callout 对象 → 子层 → 会话最后关——会话关闭会       */
+/*      连带清掉本会话残留的动态对象，但显式删除让失败面可见；子层        */
+/*      必须在过滤器全删之后删——引擎拒删仍被过滤器引用的子层，过滤器    */
+/*      在第 2 步已删净，此刻删合法）。                                 */
 /*   7. 控制设备对象删除：锚的回收必须在 callout 解注册之后              */
 /*      （引擎在锚上持引用语义随注册面存续），逆之则引擎持悬垂锚。       */
 /*   8. 去重链表清空（纯内存面）。                                       */
@@ -1257,7 +1337,7 @@ NetStop (
         gNetCalloutRegisteredV4 = FALSE;
     }
 
-    /* 6. 删 callout 对象 + 关引擎会话 */
+    /* 6. 删 callout 对象 + 删子层 + 关引擎会话 */
     if (gNetEngineOpen) {
         if (gNetCalloutAddedV6) {
             (void)FwpmCalloutDeleteByKey0(gNetEngineHandle, &RS_CALLOUT_CONNECT_V6);
@@ -1266,6 +1346,10 @@ NetStop (
         if (gNetCalloutAddedV4) {
             (void)FwpmCalloutDeleteByKey0(gNetEngineHandle, &RS_CALLOUT_CONNECT_V4);
             gNetCalloutAddedV4 = FALSE;
+        }
+        if (gNetSublayerAdded) {
+            (void)FwpmSubLayerDeleteByKey0(gNetEngineHandle, &RS_SUBLAYER_NET);
+            gNetSublayerAdded = FALSE;
         }
         (void)FwpmEngineClose0(gNetEngineHandle);
         gNetEngineOpen = FALSE;
