@@ -56,53 +56,65 @@
  * 每条错误分支有清理。所有慢操作只发生在工作线程（PASSIVE）。
  */
 
-/* 头文件序（编译面铁律，两轮 CI 同因早停后成文，照此不许再错）：
+/* 头文件世界（编译面铁律，三轮 CI 同因早停后的定案——机制已按
+ * WDK 10.0.x 头原文实证，成文照此不许再错）：
  *
- *   规范序（碰 WFP 的每个 TU 都照此）：
- *     #include "RingSeal.h"   （fltKernel.h/ntstrsafe/契约层世界）
- *     #include <ndis.h>       （WFP 头的硬前置）
- *     #include <fwpsk.h>     （callout/classify 面）
- *     #include <fwpmk.h>     （管理面，殿后）
+ *   本 TU 与 driver/ 其余一切 TU 分灶：不引 RingSeal.h/fltKernel.h——
+ *   ws2def 系类型世界与 fltKernel.h 的 ntifs 世界在同一翻译单元内
+ *   不可调和（ws2ipdef/in6addr 与 ntifs 系同名定义撞车，attempt 1 已
+ *   实证；微软全部 WFP callout 样例——inspect/msnmntr/WFPSampler——
+ *   一律以 ntddk.h 开局、从不与 fltKernel.h 同单元，官方即分灶）。
+ *   前两轮 CI 的 C2371/C2370/C2040 雪崩（fwpsk.h 2739/3094 起）全是
+ *   这堵墙的级联。fwpsk.h 自身会 #include ndis.h/ws2def.h/ws2ipdef.h/
+ *   netioapi.h——「必须先手工引 ndis.h」的说法对它不成立（attempt 2
+ *   照做依旧同因死，即反证）；真正的修法是**世界分离**。
  *
- *   为什么 ndis.h 必须在 fwpsk.h 之前：fwpsk.h 大量使用 ndis.h 的
- *   NET_BUFFER_LIST 族类型（FwpsCompleteOperation0 的 netBufferList
- *   形参、注入/流层的一线声明），且自身不包含 ndis.h——缺了它，
- *   fwpsk.h 2739 行起即 PNET_BUFFER_LIST「name in formal parameter
- *   list illegal」，其后 UCHAR/IPPROTO/UINT64/PVOID 系（3094 行起）
- *   全是同一解析错位的级联（C2371/C2143 雪崩）。attempt 1/2 两轮 CI
- *   同因死在此；上一轮「fwpmk+fwpsk 两件自足、ndis 不需要」的判定
- *   已被证伪，废弃。
+ *   规范序（本 TU 唯一合法形态）：
+ *     #include <ntddk.h>       （纯内核世界底座——微软样例同例）
+ *     #include <ntstrsafe.h>   （RtlStringCch* 宽串函数）
+ *     #include "NetWfpShim.h"  （ws2def/ifdef/inaddr/in6addr 类型
+ *        按 WDK 原文逐字预置 + 六头 include guard 预置——fwpsk.h 自引
+ *        这几个头时全部空转，类型却已齐备；机制与每条定义的出处见该
+ *        头头注）
+ *     #include <fwpsk.h>       （callout/classify 面；自引 ndis.h
+ *        供给 NET_BUFFER_LIST 族，自引 ws2def 系被 guard 空转）
+ *     #include <fwpmk.h>       （管理面，殿后；FWPM_LAYER_* GUID
+ *        走 extern 声明，定义在 fwpmk.lib——INITGUID 不得开，开了
+ *        本 TU 落第二份定义）
  *
- *   ndis.h 的无名 struct/union（C4201）与位域类型（C4214）在
- *   /W4+/WX 下由工程面统一关闭（RingSeal.vcxproj 两个配置的
- *   DisableSpecificWarnings 4201;4214——WDK 官方驱动模板的标配），
- *   只关这几号，不整体关 /WX、不降警告级别。
+ *   C4201/C4214（ndis/ws2def 系头的无名结构/位域写法）由工程面统一
+ *   关闭（RingSeal.vcxproj 两个配置的 DisableSpecificWarnings——WDK
+ *   官方驱动模板标配），只关这两号，/WX 与 Level4 不动。
  *
- *   红线（attempt 1 栽过，保持有效）：禁引用户态套接字头
- *   ws2ipdef.h/in6addr.h——它们的定义不遵守内核类型守卫，与
- *   fltKernel.h（ntifs 系）已落位的同名类型撞车。本文件目标串
- *   手工格式化（RsNetFormatIpv4/6），IN6_ADDR/SOCKADDR 等套接字
- *   类型一个都用不到，用户态头本就是多余引入。 */
-#include "RingSeal.h"
-#include <ndis.h>
+ *   跨世界桥接：file 面世界的内核服务（KRules/KLog/KComm/KProcess/
+ *   RsIsSystemBypass/gDefaultAction）在本 TU 用手工 extern 声明——
+ *   类型只用两方共通的 WCHAR/ULONG/BOOLEAN 底座，链接期解析，见
+ *   本文件「外部服务声明」节。契约层 RsProto.h 是纯净类型头（RS_KERNEL
+ *   分支只吃 UCHAR/ULONG64/WCHAR——ntddk.h 全供），两态可安全直引。 */
+#include <ntddk.h>
+#include <ntstrsafe.h>
+#include "NetWfpShim.h"
+#pragma warning(push)
+#pragma warning(disable:4201)  /* fwpsk/ndis 自带无名 struct/union——样例同例局部关闭 */
 #include <fwpsk.h>
+#pragma warning(pop)
 #include <fwpmk.h>
+
+#define RS_KERNEL 1
+#include "RsProto.h"
 
 /* RPC_C_AUTHN_WINNT：FwpmEngineOpen0 的认证服务参数取值。该常量的
  * 正主在 rpcdce.h（RPC 面头），fwpmk.h 的包含链是否带它随 WDK
  * 版本而异——守卫式兜底：头里已有则不重定义，没有则本地定义同值。
- * （官方 WFP 驱动样例即以裸值 10 调 FwpmEngineOpen0，此处守卫同名
- * 化，语义一致。） */
+ *（官方 WFP 驱动样例即以裸值 10 调 FwpmEngineOpen0，语义一致。） */
 #ifndef RPC_C_AUTHN_WINNT
 #define RPC_C_AUTHN_WINNT 10
 #endif
 
-/* INITGUID 不得开——fwpmk.h 里 FWPM_LAYER_* 走 DEFINE_GUID 的 extern
- * 声明（定义在 fwpmk.lib，工程面已挂该库），本文件只用不定义；开了
- * INITGUID 会在本 TU 落第二份定义。FWP_ACTION_* 是 fwptypes.h 的
- * #define 常量，与 GUID 无关。callout/filter/sublayer 的 GUID 是自家
- * 私钥（任意固定值即可，重启稳定即可——动态过滤器不存活跨重启），
- * 字面量手工铺。 */
+/* 池标签（ExAllocatePool2 统一使用）：与 RingSeal.h 同值 'lnRS'——
+ * 本 TU 不引 RingSeal.h（世界分离），标签值手工同铺；pooltag 审计
+ * 面两世界共享同一标签是有意为之（同属一个驱动）。 */
+#define RS_TAG 'lnRS'
 
 /* ------------------------------------------------------------------ */
 /* 自家 GUID（v4/v6 各一对：callout 键 + 过滤器键；另加一个子层键）      */
