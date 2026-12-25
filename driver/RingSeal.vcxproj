@@ -80,6 +80,7 @@
     <ClCompile Include="KRules.c" />
     <ClCompile Include="KLog.c" />
     <ClCompile Include="KComm.c" />
+    <ClCompile Include="FileOps.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="RingSeal.h" />

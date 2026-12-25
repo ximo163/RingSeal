@@ -143,8 +143,38 @@ void    KCommUninit(void);
 
 /* 待决询问：FltSendMessage 等 gAskTimeoutMs；服务不可达/超时/调用方
  * 处于非 PASSIVE_LEVEL（弹框等待只在 PASSIVE 安全）一律回落
- * gDefaultAction。返回 RS_DEC_ALLOW_ONCE / RS_DEC_BLOCK_ONCE
- * （服务回执折叠后的动作映射；弹框六决策的落规则由服务侧负责同步）。 */
+ * gDefaultAction 并折成对应 *_ONCE。返回域即弹框六决策
+ * RS_DEC_ALLOW_ONCE … RS_DEC_BLOCK_TARGET（ALL/TARGET 回执原样带
+ * 给调用方，由调用方经 KRuleFromDecision 落常驻规则，FileOps.c）。
+ *
+ * 契约对位（取舍成文）：RS_KERNEL_REPLY.decision 的契约语义
+ * （RsProto.h）是 RS_ACTION_* 二值；file 面复用该槽直送 RS_DEC_*
+ * 六决策，两域 1/2 恰好同值——ALLOW/BLOCK_ONCE 折叠两解相容；
+ * 3–6 的 *_ALL/*_TARGET 超出契约二值域。file 面净增、字段未动
+ * （契约字段只加不改不删的红线不破）；net 面（后续单）如保持
+ * 契约二值折叠，须由服务按 kind 分流折叠。 */
 RS_U32 KCommAsk(_Inout_ RS_KERNEL_ASK *ask);
+
+/* ------------------------------------------------------------------ */
+/* FileOps — 文件拦截面（issue #3）：三个 IRP_MJ pre-callback            */
+/*   CREATE：DesiredAccess 映射 READ/WRITE（同有按写报）；WRITE：已开    */
+/*   文件复查写意图，分页 IO 硬旁路；SET_INFORMATION：改名/删除/基础     */
+/*   属性 → MODIFY，其余放行。三回调共用决策路径（FileOps.c 头注）。     */
+/* ------------------------------------------------------------------ */
+
+FLT_PREOP_CALLBACK_STATUS
+RsPreCreate(_Inout_ PFLT_CALLBACK_DATA Data,
+            _In_ PCFLT_RELATED_OBJECTS FltObjects,
+            _Flt_CompletionContext_Outptr_ PVOID *CompletionContext);
+
+FLT_PREOP_CALLBACK_STATUS
+RsPreWrite(_Inout_ PFLT_CALLBACK_DATA Data,
+           _In_ PCFLT_RELATED_OBJECTS FltObjects,
+           _Flt_CompletionContext_Outptr_ PVOID *CompletionContext);
+
+FLT_PREOP_CALLBACK_STATUS
+RsPreSetInfo(_Inout_ PFLT_CALLBACK_DATA Data,
+             _In_ PCFLT_RELATED_OBJECTS FltObjects,
+             _Flt_CompletionContext_Outptr_ PVOID *CompletionContext);
 
 #endif /* RS_RINGSEAL_H */
