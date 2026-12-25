@@ -99,5 +99,5 @@ stages:
     max_changed_files: 60
     count_comment_lines: false
     exclude_from_limits: ["tests/", "third_party/", "*.md"]
-    require_distinct_reviewer: true   # strong 写 judge 审；两符号若映射到同一真模型则拦下并点名原因
+    require_distinct_reviewer: false  # 同模型既写又审允许（owner 2026-12-25 裁定，#2/#11 实证同映射全被拦）；不写时编排器默认也是 false
     allowed_paths: ["driver/", "service/", "popup/", "gui/", "ui-base/", "common/", "tests/", "third_party/", "*.md"]
