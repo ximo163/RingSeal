@@ -48,7 +48,15 @@
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
-      <AdditionalDependencies>%(AdditionalDependencies);fltuser.lib</AdditionalDependencies>
+      <!-- 滤波器管理用户态 API（FilterConnectCommunicationPort 等）的
+           导入库名是 fltlib.lib 不是 fltuser.lib——fltuser.lib 是 XP 时代
+           旧名，现代 Windows Kits 里已不存在（Microsoft Learn 的
+           FilterConnectCommunicationPort/FilterSendMessage 页与微软官方
+           Windows-driver-samples scanner user 样例均为 fltLib.lib，零
+           附加库目录；fltlib.dll 是系统 DLL）。fltlib.lib 在标准 SDK 的
+           um 库目录里（Vista 起每版皆然），默认链接路径即有——无需
+           AdditionalLibraryDirectories。 -->
+      <AdditionalDependencies>%(AdditionalDependencies);fltlib.lib</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
@@ -60,7 +68,7 @@
     </ClCompile>
     <Link>
       <SubSystem>Console</SubSystem>
-      <AdditionalDependencies>%(AdditionalDependencies);fltuser.lib</AdditionalDependencies>
+      <AdditionalDependencies>%(AdditionalDependencies);fltlib.lib</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
