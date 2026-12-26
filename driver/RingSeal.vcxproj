@@ -48,10 +48,35 @@
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <Link>
-      <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\fltMgr.lib</AdditionalDependencies>
+      <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\fltMgr.lib;$(DDK_LIB_PATH)\fwpkclnt.lib;$(DDK_LIB_PATH)\fwpmk.lib</AdditionalDependencies>
     </Link>
     <ClCompile>
+      <!-- NDIS60;NDIS_SUPPORT_NDIS6：只活在工程预处理定义里的一块，
+           源码面永远看不见——fwpsk.h 经 fwpstypes.h 自引 ndis.h，而
+           NET_BUFFER_LIST 族类型全在 ndis.h 的 NDIS6 环境宏守卫段内：
+           工程不定义时 ndis.h 照样解析成功、零错误，但 NDIS6 段整体
+           被编译掉、类型缺席，fwpsk.h 里第一个拿 NET_BUFFER_LIST 做
+           形参的原型当场断解析、其后全是「重定义」级联（本单前三轮
+           CI 同因 102 错早停的实锤）。对齐微软官方 WFP 样例 msnmntr
+           （Windows-driver-samples network/trans/msnmntr/sys/
+           msnmntr.vcxproj x64 配置）原样追加这两个宏。不带同行其余
+           宏：POOL_NX_OPTIN_AUTO 是池 NX 选择加入宏，须配 DriverEntry
+           的 ExInitializeDriverRuntime，本单不引入；旧模板宏
+           （BINARY_COMPATIBLE=0/NT/UNICODE/_UNICODE）与本仓其余 TU
+           无关（其余 TU 无此宏已全绿），不引入。 -->
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);NDIS60;NDIS_SUPPORT_NDIS6</PreprocessorDefinitions>
       <WarningLevel>Level4</WarningLevel>
+      <!-- 4201（无名 struct/union）与 4214（位域类型）：ndis.h 系
+           WDK 头自带写法的升级面——WDK 官方驱动模板的标配关闭项；
+           只关这几号，/WX 与 Level4 保持不动。 -->
+      <DisableSpecificWarnings>4201;4214;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <!-- /utf-8：CLAUDE.md 约定 MSVC 工程一律带 /utf-8——仓内源文件
+           编码 UTF-8 且注释含中文，无 BOM 时 MSVC 默认按 ANSI 代码页
+           解读；注释完好的 TU 靠 tokenizer 的注释容忍侥幸通过，一旦
+           注释结构破损（本单 attempt 2 的 276–283 行）中文落到代码态
+           即 C3872/C2143 级联。其余四个工程（service/popup/gui/
+           ui-base）均已带，驱动工程补上对齐。 -->
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);..\common</AdditionalIncludeDirectories>
       <ExceptionHandling>
       </ExceptionHandling>
@@ -62,10 +87,16 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <Link>
-      <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\fltMgr.lib</AdditionalDependencies>
+      <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\fltMgr.lib;$(DDK_LIB_PATH)\fwpkclnt.lib;$(DDK_LIB_PATH)\fwpmk.lib</AdditionalDependencies>
     </Link>
     <ClCompile>
+      <!-- 与 Release 同源：NDIS6 宏面与 C4201/C4214 标配关闭 -->
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);NDIS60;NDIS_SUPPORT_NDIS6</PreprocessorDefinitions>
       <WarningLevel>Level4</WarningLevel>
+      <!-- 与 Release 同源：ndis.h 系头的 C4201/C4214 标配关闭 -->
+      <DisableSpecificWarnings>4201;4214;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <!-- 与 Release 同源：/utf-8 源编码 -->
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);..\common</AdditionalIncludeDirectories>
       <ExceptionHandling>
       </ExceptionHandling>
@@ -81,6 +112,7 @@
     <ClCompile Include="KLog.c" />
     <ClCompile Include="KComm.c" />
     <ClCompile Include="FileOps.c" />
+    <ClCompile Include="NetOps.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="RingSeal.h" />

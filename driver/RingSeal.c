@@ -4,10 +4,20 @@
  *
  * 启动序（DriverEntry）：
  *   KRulesInit → KLogInit → KProcessInit（注册进程通知）→
- *   FltRegisterFilter → KCommInit（通信口）→ FltStartFiltering
- * 卸载逆序（RsFilterUnload）：
+ *   FltRegisterFilter → NetStart（WFP 联网管控面，issue #4）→
+ *   KCommInit（通信口）→ FltStartFiltering
+ * 卸载序（RsFilterUnload）：
+ *   NetStop（排空在途挂起→解注册 callout）→
  *   FltCloseCommunicationPort（KCommUninit）→ FltUnregisterFilter →
  *   KProcessUninit → KRules/KLog 清理
+ *
+ * 启动序中 NetStart 先于 KCommInit 的取舍：联网管控面的工作线程依赖
+ * KCommAsk 履行询问，但 KCommAsk 对「服务未连接」本就有缺省回落——
+ * 管控面在通信口建立前短暂按缺省动作运行，语义闭合。卸载序 NetStop
+ * 必须在 KCommUninit 之前：在途挂起的履行要调 KCommAsk，通信口先关
+ * 会把在途询问全部打成超时回落——虽然语义仍闭合（缺省动作），但
+ * 已连服务的正常回执面被无谓截断；更关键的是 NetStop 的排空等待
+ * 依赖工作线程正常履行，先断其履行依赖再排空是本末倒置。
  *
  * 注册表参数（RtlQueryRegistryValues 读 HKLM\SYSTEM\CurrentControlSet\
  * Services\RingSeal\Parameters 下两值；键缺失用缺省，不算错误）：
@@ -72,6 +82,10 @@ RsFilterUnload (
 {
     UNREFERENCED_PARAMETER(Flags);
 
+    /* NetStop 先行（理由见文件头注）：排空在途挂起的履行依赖
+     * KCommAsk 与进程映像表，两者都还在位。WFP 面未启动
+     * （NetStart 失败/未走到）时 NetStop 幂等空转。 */
+    NetStop();
     KCommUninit();
     FltUnregisterFilter(g_RsFilter);
     g_RsFilter = NULL;
@@ -211,8 +225,22 @@ DriverEntry (
         return status;
     }
 
+    /* NetStart：WFP 联网管控面（issue #4）。FwpsCalloutRegister1 的
+     * deviceObject 参数是「本驱动的设备对象」——minifilter 体系不为
+     * 本驱动另立设备对象，故按 WFP callout 驱动的通行做法（MSDN
+     * WFPSampler 同例）在 NetStart 内部 IoCreateDevice 一只无名
+     * 控制设备对象，生命周期随 NetStop 回收（见 NetOps.c 头注）。 */
+    status = NetStart(DriverObject);
+    if (!NT_SUCCESS(status)) {
+        FltUnregisterFilter(g_RsFilter);
+        g_RsFilter = NULL;
+        KProcessUninit();
+        return status;
+    }
+
     status = KCommInit(g_RsFilter);
     if (!NT_SUCCESS(status)) {
+        NetStop();
         FltUnregisterFilter(g_RsFilter);
         g_RsFilter = NULL;
         KProcessUninit();
@@ -222,6 +250,7 @@ DriverEntry (
     status = FltStartFiltering(g_RsFilter);
     if (!NT_SUCCESS(status)) {
         KCommUninit();
+        NetStop();
         FltUnregisterFilter(g_RsFilter);
         g_RsFilter = NULL;
         KProcessUninit();
