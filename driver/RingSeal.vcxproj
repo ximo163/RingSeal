@@ -70,6 +70,13 @@
            WDK 头自带写法的升级面——WDK 官方驱动模板的标配关闭项；
            只关这几号，/WX 与 Level4 保持不动。 -->
       <DisableSpecificWarnings>4201;4214;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <!-- /utf-8：CLAUDE.md 约定 MSVC 工程一律带 /utf-8——仓内源文件
+           编码 UTF-8 且注释含中文，无 BOM 时 MSVC 默认按 ANSI 代码页
+           解读；注释完好的 TU 靠 tokenizer 的注释容忍侥幸通过，一旦
+           注释结构破损（本单 attempt 2 的 276–283 行）中文落到代码态
+           即 C3872/C2143 级联。其余四个工程（service/popup/gui/
+           ui-base）均已带，驱动工程补上对齐。 -->
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);..\common</AdditionalIncludeDirectories>
       <ExceptionHandling>
       </ExceptionHandling>
@@ -88,6 +95,8 @@
       <WarningLevel>Level4</WarningLevel>
       <!-- 与 Release 同源：ndis.h 系头的 C4201/C4214 标配关闭 -->
       <DisableSpecificWarnings>4201;4214;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <!-- 与 Release 同源：/utf-8 源编码 -->
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);..\common</AdditionalIncludeDirectories>
       <ExceptionHandling>
       </ExceptionHandling>
