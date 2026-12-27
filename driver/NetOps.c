@@ -327,7 +327,7 @@ RsNetInflightOutcome (
         }
         entry = next;
     }
-    KeReleaseSpinLock(&gNetLock, &irql);
+    KeReleaseSpinLock(&gNetLock, irql);
 
     return outcome;
 }
@@ -365,7 +365,7 @@ RsNetInflightAdd (
         InsertTailList(&gNetInflightList, &inf->listEntry);
         inf = NULL;
     }
-    KeReleaseSpinLock(&gNetLock, &irql);
+    KeReleaseSpinLock(&gNetLock, irql);
 
     if (inf != NULL) {
         ExFreePoolWithTag(inf, RS_TAG);   /* 表满放弃 */
@@ -769,7 +769,7 @@ RsNetWorkerThread (
                 pend  = CONTAINING_RECORD(entry, RS_NET_PEND, workEntry);
                 InitializeListHead(&pend->workEntry);
             }
-            KeReleaseSpinLock(&gNetLock, &irql);
+            KeReleaseSpinLock(&gNetLock, irql);
 
             if (pend == NULL) {
                 break;    /* 队列空，回去等下一轮 */
@@ -802,7 +802,7 @@ RsNetWorkerThread (
             KeAcquireSpinLock(&gNetLock, &irql);
             RemoveEntryList(&pend->trackEntry);
             InitializeListHead(&pend->trackEntry);
-            KeReleaseSpinLock(&gNetLock, &irql);
+            KeReleaseSpinLock(&gNetLock, irql);
 
             if (InterlockedDecrement(&gNetPendCount) == 0) {
                 KeSetEvent(&gNetDrainEvent, IO_NO_INCREMENT, FALSE);
@@ -829,14 +829,14 @@ RsNetQueuePend (
 
     KeAcquireSpinLock(&gNetLock, &irql);
     if (gNetStopping != 0) {
-        KeReleaseSpinLock(&gNetLock, &irql);
+        KeReleaseSpinLock(&gNetLock, irql);
         return FALSE;    /* 卸载序已启动：不再新挂起（classify 直返缺省） */
     }
     InsertTailList(&gNetPendList, &pend->trackEntry);
     InterlockedIncrement(&gNetPendCount);
     KeClearEvent(&gNetDrainEvent);
     InsertTailList(&gNetWorkQueue, &pend->workEntry);
-    KeReleaseSpinLock(&gNetLock, &irql);
+    KeReleaseSpinLock(&gNetLock, irql);
 
     KeSetEvent(&gNetWorkEvent, IO_NO_INCREMENT, FALSE);
     return TRUE;
@@ -864,7 +864,7 @@ RsNetClassify (
     USHORT  remotePort = 0;
     LONG    matched;
     BOOLEAN isReauth;
-    const FWPS_INCOMING_VALUE0 *flagsV;
+    const FWP_VALUE0 *flagsV;
 
     UNREFERENCED_PARAMETER(layerData);
     UNREFERENCED_PARAMETER(classifyContext);
@@ -1423,5 +1423,5 @@ NetStop (
 
         ExFreePoolWithTag(inf, RS_TAG);
     }
-    KeReleaseSpinLock(&gNetLock, &irql);
+    KeReleaseSpinLock(&gNetLock, irql);
 }
