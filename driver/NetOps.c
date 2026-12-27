@@ -1237,10 +1237,12 @@ NetStart (
     return STATUS_SUCCESS;
 
     /* ---- 启动失败回滚（逆序）。失败点的对象还没建——goto 落位
-     * 保证只清已建成的步：标签次序即逆序，每步先落进自己的清理
-     * 再顺序下穿；fail_drain 钉在 callout 面清理之前——排空先于
-     * 解注册，见该标头注。删除/解注册调用幂等安全位由各 BOOLEAN
-     * 闸控 ---- */
+     * 保证只清已建成的步。goto 标签只设在确有失败分支跳入的位
+     * （fail_filter_v4/fail_sublayer/fail_drain/fail_device）；中部
+     * 各失败点统一落 fail_drain，callout/引擎面各步无跳入分支、
+     * 纯靠 BOOLEAN 闸沿下穿序幂等清理——无 goto 目标的标签在
+     * /W4+/WX 下即 C4102，不设。fail_drain 钉在 callout 面清理
+     * 之前——排空先于解注册，见该标头注。 ---- */
 fail_filter_v4:
     if (gNetFilterAddedV4) {
         (void)FwpmFilterDeleteByKey0(gNetEngineHandle, &RS_FILTER_CONNECT_V4);
@@ -1274,27 +1276,22 @@ fail_drain:
         ObDereferenceObject(gNetWorkerThread);
         gNetWorkerThread = NULL;
     }
-fail_callout_v6:
     if (gNetCalloutAddedV6) {
         (void)FwpmCalloutDeleteByKey0(gNetEngineHandle, &RS_CALLOUT_CONNECT_V6);
         gNetCalloutAddedV6 = FALSE;
     }
-fail_unregister_v6:
     if (gNetCalloutRegisteredV6) {
         (void)FwpsCalloutUnregisterById0(gNetCalloutIdV6);
         gNetCalloutRegisteredV6 = FALSE;
     }
-fail_callout_v4:
     if (gNetCalloutAddedV4) {
         (void)FwpmCalloutDeleteByKey0(gNetEngineHandle, &RS_CALLOUT_CONNECT_V4);
         gNetCalloutAddedV4 = FALSE;
     }
-fail_unregister_v4:
     if (gNetCalloutRegisteredV4) {
         (void)FwpsCalloutUnregisterById0(gNetCalloutIdV4);
         gNetCalloutRegisteredV4 = FALSE;
     }
-fail_engine:
     if (gNetEngineOpen) {
         (void)FwpmEngineClose0(gNetEngineHandle);
         gNetEngineOpen = FALSE;
