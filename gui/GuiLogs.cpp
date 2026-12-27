@@ -44,6 +44,10 @@ namespace
         float      refreshAnim = 0.0f;  /* 刷新按钮悬停过渡 */
         float      spinPhase   = 0.0f;  /* 刷新微动效：点击后图标旋转一周的进程（0..1，0=静止） */
         char       lastError[256] = "";
+
+        /* 在飞拉取（issue #36 异步化）：刷新点击即入队，完成帧落快照 */
+        GuiPipe::PendingResult fetchPend;
+        bool                   fetchInFlight = false;
     };
 
     LogsState g_ls;
@@ -79,9 +83,23 @@ namespace
         return false;
     }
 
-    void Reload()
+    /* 发起一次拉取（异步入队；在飞中重复发起是空操作） */
+    void StartReload()
     {
-        g_ls.snapshot = GuiPipe::FetchLogs(kFetchCount);
+        if (g_ls.fetchInFlight)
+            return;
+        GuiPipe::PendingResult p = GuiPipe::SubmitFetchLogs(kFetchCount);
+        if (p.slot >= 0 || p.slot == -2)
+        {
+            g_ls.fetchPend = p;
+            g_ls.fetchInFlight = true;
+        }
+    }
+
+    /* 完成帧落状态：快照换面 + 错误行翻新 */
+    void ApplyFetchResult(GuiPipe::LogsResult&& r)
+    {
+        g_ls.snapshot = std::move(r);
         g_ls.loaded = true;
         if (!g_ls.snapshot.ok)
         {
@@ -155,8 +173,15 @@ void GuiLogs::RenderPage()
     ImGuiIO& io = ImGui::GetIO();
     float dt = io.DeltaTime;
 
-    if (!g_ls.loaded)
-        Reload();
+    /* ---- 在飞拉取的完成消费（issue #36：UI 帧内只消费已到数据）---- */
+    if (g_ls.fetchInFlight && GuiPipe::PollReady(g_ls.fetchPend))
+    {
+        ApplyFetchResult(GuiPipe::TakeLogs(g_ls.fetchPend));
+        g_ls.fetchInFlight = false;
+    }
+
+    if (!g_ls.loaded && !g_ls.fetchInFlight)
+        StartReload();
 
     /* ---- 工具行：过滤框 + 刷新（带微动效）+ 说明 ----
      * 布局：过滤框与刷新按钮走 ImGui 光标流；右对齐说明在按钮画完后
@@ -195,7 +220,7 @@ void GuiLogs::RenderPage()
 
         if (clicked)
         {
-            Reload();
+            StartReload();
             g_ls.spinPhase = 1.0f; /* 旋转进程满格，向下衰减 */
         }
         if (g_ls.spinPhase > 0.0f)

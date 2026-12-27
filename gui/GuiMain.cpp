@@ -11,7 +11,9 @@
  *
  * 数据节奏：STATUS 心跳 2 秒一拍（顶栏统计的活源）；规则/日志页各自
  * 管理快照（进页拉取 + 手动刷新 + 动作后重拉），不随心跳轮询——
- * 心跳只打 STATUS 一词，毫秒级往返，UI 线程无感。
+ * 心跳只打 STATUS 一词。所有管道请求走 GuiPipe 的异步面（issue #36：
+ * 管道线程执行，UI 帧内只消费已到数据）——心跳在飞期间不计拍，
+ * 完成帧再排下一拍，服务离线时界面帧率不受连接退避窗影响。
  *
  * 连接断线面：心跳失败即状态灯转灰/红；规则与日志页在各自拉取失败处
  * 行内展示错误，不弹窗不骚扰——服务起跑前主界面照开是正常用法
@@ -48,10 +50,11 @@ namespace
     constexpr int kWndH = 680;
 
     /* STATUS 心跳节拍（秒）：顶栏统计的活源。在线 2 秒一拍够「活着」
-     * 的观感；离线时放缓到 8 秒——离线心跳的 Connect 退避窗口最长 2 秒
-     * （同步阻塞 UI 线程），节拍短了界面会持续顿挫；服务起跑后到下一
-     * 拍最多 8 秒才上线，用户可点刷新/翻页触发即时重拉补偿（规则与
-     * 日志页的拉取动作本身就是连接尝试，一拍即活）。 */
+     * 的观感；离线 8 秒一拍——issue #36 后节拍不再是卡顿补偿（管道
+     * I/O 已离 UI 线程，退避窗冻的是工作线程不是界面），纯是离线
+     * 探测频度的节制：服务起跑后到下一拍最多 8 秒上线，用户点刷新/
+     * 翻页触发即时重拉补偿（规则与日志页的拉取动作本身就是连接尝试，
+     * 一拍即活）。 */
     constexpr float kHeartbeatSec       = 2.0f;
     constexpr float kHeartbeatOfflineSec = 8.0f;
 
@@ -67,6 +70,10 @@ namespace
         GuiPipe::StatusResult status;
         float    heartbeat = 0.0f;    /* 距下一拍的余额（秒） */
         bool     statusOnce = false;  /* 首拍是否已发（起跑即拉一次） */
+        GuiPipe::PendingResult statusPend;    /* 在飞的 STATUS 请求（slot<0=无） */
+        bool                 statusInFlight = false;
+        GuiPipe::PendingResult clipPend;      /* 在飞的 CLIP status 查询 */
+        bool                 clipInFlight = false;
 
         /* ---- 页签 ---- */
         Page     page = PageRules;
@@ -77,7 +84,9 @@ namespace
         int      clipOn = -1;         /* -1 未知 / 0 关 / 1 开（心跳捎带查） */
         float    clipAnim = 0.0f;     /* Toggle 的过渡态（RsDraw 驱动） */
         char     clipError[200] = "";
-        bool     showAbout = false;
+        GuiPipe::PendingResult clipSetPend;   /* 在飞的开关 SetClip 请求 */
+        bool                 clipSetInFlight = false;
+        bool                 showAbout = false;
 
         float    windowFade = 0.0f;   /* 整窗起跑淡入 */
     };
@@ -172,7 +181,9 @@ namespace
     }
 
     /* 关于页：FontAwesome 署名（CC BY 4.0，issue 明定落地归本单）+
-     * 版本与组件面。 */
+     * 版本与组件面。写回时序（issue #36）：折叠帧早退前先把 open 写回
+     * g_ui.showAbout——早退分支不写回会晚一帧关窗（点 X 的那一帧 Begin
+     * 恰在折叠路径时，showAbout 多撑一帧，纯观感滞后）。 */
     void RenderAbout()
     {
         ImGui::SetNextWindowSize(ImVec2(430, 0), ImGuiCond_Appearing);
@@ -180,6 +191,8 @@ namespace
         if (!ImGui::Begin("关于 RingSeal##guiabout", &open,
                           ImGuiWindowFlags_NoCollapse | ImGuiWindowFlags_NoResize))
         {
+            if (!open)
+                g_ui.showAbout = false; /* 折叠帧也不丢写回——关窗当帧生效 */
             ImGui::End();
             return;
         }
@@ -289,27 +302,45 @@ namespace
         ImGui::SetCursorScreenPos(inner);
 
         /* 接管开关（issue 原文「底栏剪贴板接管开关与状态显示」；
-         * 「自定义平滑开关样式照 RsDraw」——RsDraw::Toggle 即其载体） */
+         * 「自定义平滑开关样式照 RsDraw」——RsDraw::Toggle 即其载体）。
+         * 异步入队（issue #36）：点击当帧只提交，结果完成帧生效——
+         * 开关的视觉翻转晚一个往返（毫秒级），状态文案随 clipOn 同源
+         * 翻新，不造假先行翻转。在飞期间开关禁用（连点只发一次）。 */
         bool on = (g_ui.clipOn == 1);
         bool unknown = (g_ui.clipOn < 0);
 
-        if (unknown)
+        if (g_ui.clipSetInFlight)
+        {
+            if (GuiPipe::PollReady(g_ui.clipSetPend))
+            {
+                GuiPipe::SimpleResult r = GuiPipe::TakeSimple(g_ui.clipSetPend);
+                if (r.ok)
+                {
+                    g_ui.clipOn = r.clipOn;
+                    g_ui.clipError[0] = '\0';
+                }
+                else
+                {
+                    std::snprintf(g_ui.clipError, sizeof(g_ui.clipError),
+                                  "开关失败：%s", r.error.c_str());
+                }
+                g_ui.clipSetInFlight = false;
+            }
+        }
+
+        bool disabled = unknown || g_ui.clipSetInFlight;
+        if (disabled)
             ImGui::BeginDisabled(true);
         if (RsDraw::Toggle(dl, inner, ImVec2(0, 0), on, &g_ui.clipAnim, "##cliptoggle"))
         {
-            GuiPipe::SimpleResult r = GuiPipe::SetClip(!on);
-            if (r.ok)
+            GuiPipe::PendingResult p = GuiPipe::SubmitSetClip(!on);
+            if (p.slot >= 0 || p.slot == -2)
             {
-                g_ui.clipOn = !on ? 1 : 0;
-                g_ui.clipError[0] = '\0';
-            }
-            else
-            {
-                std::snprintf(g_ui.clipError, sizeof(g_ui.clipError),
-                              "开关失败：%s", r.error.c_str());
+                g_ui.clipSetPend = p;
+                g_ui.clipSetInFlight = true;
             }
         }
-        if (unknown)
+        if (disabled)
             ImGui::EndDisabled();
 
         /* 状态文案与未实现注记 */
@@ -379,29 +410,21 @@ namespace
         }
     }
 
-    /* 心跳与首拉编排：每帧推进，到期打 STATUS + 捎带 CLIP status。
-     * 编排形：本帧是否发拍由 fireThisFrame 一次判定，CLIP 查询只在
-     * 「发拍帧且服务在线」时捎带——心跳节拍与查询节拍同频，状态面
-     * 与统计面同源同刻翻新，观感一致。 */
+    /* 心跳与首拉编排（issue #36 异步化）：每帧推进，到期把 STATUS
+     * 异步入队即返回——管道线程执行期间帧率照跑；完成帧 Poll 取回
+     * 结果、排下一拍、捎带 CLIP status 查询（同为异步）。节拍在请求
+     * 在飞期间暂停衰减（在飞本身就是「这一拍还没完」），完成帧才
+     * 重置余额——服务离线 + 退避窗 2 秒时不会出现「上一拍没回下一
+     * 拍又压进来」的叠加。 */
     void TickHeartbeat(float dt)
     {
-        bool fireThisFrame = false;
-        if (!g_ui.statusOnce)
-        {
-            fireThisFrame = true;
-            g_ui.statusOnce = true;
-        }
-        else
-        {
-            g_ui.heartbeat -= dt;
-            if (g_ui.heartbeat <= 0.0f)
-                fireThisFrame = true;
-        }
-
-        if (fireThisFrame)
+        /* ---- 在飞 STATUS 的完成消费（未完则跳过——本帧心跳无新事，
+         * 但不停 CLIP 消费与节拍衰减之外的旁路） ---- */
+        if (g_ui.statusInFlight && GuiPipe::PollReady(g_ui.statusPend))
         {
             bool wasUp = g_ui.status.ok;
-            g_ui.status = GuiPipe::FetchStatus();
+            g_ui.status = GuiPipe::TakeStatus(g_ui.statusPend);
+            g_ui.statusInFlight = false;
             g_ui.heartbeat = g_ui.status.ok ? kHeartbeatSec : kHeartbeatOfflineSec;
 
             /* 上线沿（offline→online）：规则/日志页重拉——服务起跑后
@@ -414,15 +437,60 @@ namespace
             }
 
             /* 剪贴板状态捎带查（服务在线才查——离线查询只是徒增
-             * 超时等待，而离线本身已由 STATUS 拍呈现） */
+             * 连接窗空转，而离线本身已由 STATUS 拍呈现）。查询也是
+             * 异步：结果下帧消费（见下）。 */
             if (g_ui.status.ok)
             {
-                GuiPipe::SimpleResult q = GuiPipe::QueryClip();
-                g_ui.clipOn = q.ok ? q.clipOn : -1;
+                if (!g_ui.clipInFlight)
+                {
+                    GuiPipe::PendingResult p = GuiPipe::SubmitQueryClip();
+                    if (p.slot >= 0 || p.slot == -2)
+                    {
+                        g_ui.clipPend = p;
+                        g_ui.clipInFlight = true;
+                    }
+                }
             }
             else
             {
                 g_ui.clipOn = -1;
+            }
+        }
+
+        /* ---- 在飞 CLIP status 的完成消费 ----
+         * SetClip 在飞期间查询结果不落地：查询可能执行于开关生效前
+         * （管道线程串行但扫槽次序不保证「先入队的先执行」），旧态
+         * 结果盖掉新态回声会让开关视觉跳回再跳正——丢弃这一次查询，
+         * 开关回声本身就是最新事实，下一拍查询再校准。 */
+        if (g_ui.clipInFlight && GuiPipe::PollReady(g_ui.clipPend))
+        {
+            GuiPipe::SimpleResult q = GuiPipe::TakeSimple(g_ui.clipPend);
+            if (!g_ui.clipSetInFlight)
+                g_ui.clipOn = q.ok ? q.clipOn : -1;
+            g_ui.clipInFlight = false;
+        }
+
+        /* ---- 发拍判定 ---- */
+        bool fireThisFrame = false;
+        if (!g_ui.statusOnce)
+        {
+            fireThisFrame = true;
+            g_ui.statusOnce = true;
+        }
+        else if (!g_ui.statusInFlight)
+        {
+            g_ui.heartbeat -= dt;
+            if (g_ui.heartbeat <= 0.0f)
+                fireThisFrame = true;
+        }
+
+        if (fireThisFrame && !g_ui.statusInFlight)
+        {
+            GuiPipe::PendingResult p = GuiPipe::SubmitFetchStatus();
+            if (p.slot >= 0 || p.slot == -2)
+            {
+                g_ui.statusPend = p;
+                g_ui.statusInFlight = true;
             }
         }
     }
@@ -538,6 +606,9 @@ int WINAPI wWinMain(HINSTANCE hInstance, HINSTANCE hPrevInstance,
     desc.render_frame = &FrameFn;
 
     int rc = RsApp::Run(desc);
+    /* 常驻线程铁律（CLAUDE.md）：管道线程显式退出路径——主循环结束后
+     * 置标志 + 事件唤醒 + join，在飞请求干净收尾，不留给进程强拆。 */
+    GuiPipe::Shutdown();
     CloseHandle(mutex);
     return rc;
 }

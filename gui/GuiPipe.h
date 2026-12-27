@@ -1,10 +1,12 @@
 /*
  * GuiPipe.h — RingSealGui 内部声明中心（主界面进程，C++17）。
  *
- * 模块划分（issue #10）：
+ * 模块划分（issue #10；管道线程化改造 issue #36）：
  *   GuiPipe.cpp  — \\.\pipe\RingSealUi 行协议客户端：连接 + 逐词请求/响应
- *                  收发 + 每词一结果结构，UI 线程独占调用（单线程模型，
- *                  成文见实现头注）；
+ *                  收发 + 每词一结果结构。**后台管道线程模型**（issue #36）：
+ *                  UI 线程经 Submit 异步入队、Poll/Take 按帧消费，管道
+ *                  I/O（含服务离线时的退避连接窗）全部在专属工作线程，
+ *                  UI 帧内零阻塞——线程/交接/退出全链成文于实现头注；
  *   GuiRules.cpp — 规则页：拉取快照 + 表格渲染 + 新增子窗口表单 + 删除选中
  *                  + 进程过滤框；
  *   GuiLogs.cpp  — 日志页：拉取最近 200 条 + 表格渲染 + 进程过滤（「查看
@@ -90,32 +92,63 @@ namespace GuiPipe
         std::string error;
     };
 
-    /* ---- 请求面（同步，UI 线程独占；毫秒级响应，契约语义成文于实现）----
-     * 任一请求在执行中若发现未连接会先尝试重连一次（服务的「一次一个
-     * 连接」模型下，gui 掉线后服务已回到监听态）。重连失败结果
-     * ok=false、error 注原因。 */
+    /* ---- 异步请求面（issue #36：UI 线程零管道 I/O）--------------------
+     * 用法三段式：Submit 入队（立即返回）→ 后续帧 PollReady 探完成 →
+     * Take 取走结果（拷贝出槽 + 还槽，无需显式释放）。
+     * 一词型一专槽、同词型在飞最多一条（调用方在飞位把守；重复提交
+     * 返回 slot=-1 拒收）；不同词型可并发在飞，管道线程串行执行
+     * （与服务端「一次一个连接」模型咬合）。
+     *
+     * kind 参数是 GuiPipe.cpp 内部枚举的 int 投影（头文件不暴露枚举
+     * 定义——调用方只用逐词 Submit 包装，不直触 kind）。 */
+    struct PendingResult
+    {
+        int slot = -1;  /* >=0 槽位（即词型）；-1 未入队（同词型前发未取走
+                           或参数非法）；-2 线程未起跑（伪槽，PollReady
+                           立即 true，TakeXxx 出错误文） */
+    };
 
-    StatusResult FetchStatus();
-    RulesResult  FetchRules();
-    LogsResult   FetchLogs(unsigned count);  /* count 钳到 256（契约上限） */
+    PendingResult SubmitRequest(int kind, const char* request);
+    bool          PollReady(PendingResult p);
+    void          ReleaseSlot(PendingResult p); /* Take 内部已含还槽——显式
+                                                   调用仅防呆锚，正常无需直触 */
+
+    /* 逐词提交（UI 线程拼装请求行 + 本地校验，传输在管道线程） */
+    PendingResult SubmitFetchStatus();
+    PendingResult SubmitFetchRules();
+    PendingResult SubmitFetchLogs(unsigned count); /* count 钳到 256（契约上限） */
 
     /* 增规则：action 取 RS_ACTION_*；kind 取 RS_KIND_*；flags 取
      * 0 / RS_RULE_PREFIX / RS_RULE_WILDCARD。process/target 为 UTF-8
      * 输入框原文——契约「无转义层」纪律在 GuiRules 表单侧先把住
-     * （拒收含 \t 的输入），本层只做忠实转发。 */
-    SimpleResult AddRule(RS_U32 action, RS_U32 kind,
-                         const char* processUtf8, const char* targetUtf8,
-                         RS_U32 flags);
+     * （拒收含 \t 的输入），本层只做忠实转发。参数非法返回 slot=-1
+     * 的 PendingResult（未入队）。 */
+    PendingResult SubmitAddRule(RS_U32 action, RS_U32 kind,
+                                const char* processUtf8, const char* targetUtf8,
+                                RS_U32 flags);
 
-    SimpleResult DeleteRule(RS_U64 serial);
+    PendingResult SubmitDeleteRule(RS_U64 serial);
 
     /* 剪贴板：开关与状态查询 */
-    SimpleResult SetClip(bool on);
-    SimpleResult QueryClip();
+    PendingResult SubmitSetClip(bool on);
+    PendingResult SubmitQueryClip();
+
+    /* 结果取回：PollReady 为真后调用，按提交的词取对应型（错型取回的
+     * 是空结构——调用方按自己提交的字典序配对，实现侧不做型别记账）。 */
+    StatusResult TakeStatus(PendingResult p);
+    RulesResult  TakeRules(PendingResult p);
+    LogsResult   TakeLogs(PendingResult p);
+    SimpleResult TakeSimple(PendingResult p);
 
     /* 连接势：上次请求的连接健康（STATUS 心跳刷新）。仅作指示灯参考——
      * 真连接状态以最近一次请求结果为准。 */
     bool LastRequestOk();
+
+    /* 线程生命周期：进程退出前调用一次——置退出标志、事件唤醒、join
+     * （4 秒兜底 + TerminateThread 末态强制）。RsApp 主循环结束后调用；
+     * 不调用直接 ExitProcess 也无泄漏（句柄随进程收场），但失去
+     * 「在飞请求干净收尾」的机会，常驻线程铁律要求显式路径。 */
+    void Shutdown();
 }
 
 /* ------------------------------------------------------------------ */

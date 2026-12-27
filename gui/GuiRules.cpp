@@ -42,6 +42,20 @@ namespace
         float       delBtnAnim = 0.0f;
         float       refreshBtnAnim = 0.0f;
 
+        /* ---- 在飞管道请求（issue #36 异步化）----
+         * 拉取/新增/删除各一条在飞位：同类操作在飞期间按钮禁用，
+         * 完成帧 Poll 取回结果并按语义落状态。
+         * fetchStale：增删在飞期间开始的拉取结果按陈旧处理——管道
+         * 线程串行执行，先于增删入队的 RULES 拿到的是增删前的快照，
+         * 落地会盖掉更新的状态；完成帧丢弃并补一次重拉。 */
+        GuiPipe::PendingResult fetchPend;
+        bool                   fetchInFlight = false;
+        bool                   fetchStale    = false;
+        GuiPipe::PendingResult mutatePend;
+        bool                   mutateInFlight = false;
+        bool                   mutateWasAdd = false;   /* true=新增 false=删除 */
+        bool                   pipesDirtyOut = false;  /* 增删完成帧置位——GuiMain 心跳提前 */
+
         /* ---- 新增子窗口表单状态 ---- */
         bool showAdd = false;
         int  addKindFile = 1;            /* 1=file 0=net（单选） */
@@ -88,15 +102,36 @@ namespace
         return false;
     }
 
-    void Reload()
+    /* 拉取完成帧的落状态（从在飞位取回结果后调用）：快照换面、选中
+     * 复位（行序可能变——旧下标指向别行是误导），错误入红字行。 */
+    void ApplyFetchResult(GuiPipe::RulesResult&& r)
     {
-        g_rs.snapshot = GuiPipe::FetchRules();
+        g_rs.snapshot = std::move(r);
         g_rs.loaded = true;
         g_rs.selected = -1;
         if (!g_rs.snapshot.ok)
         {
             std::snprintf(g_rs.lastError, sizeof(g_rs.lastError),
                           "拉取规则失败：%s", g_rs.snapshot.error.c_str());
+        }
+    }
+
+    /* 发起一次拉取（异步入队；在飞中重复发起是空操作——同一份数据
+     * 不需要两条并行查询）。增删在飞期间发起的拉取直接标陈旧：
+     * 管道线程扫槽按槽序执行（RULES 槽在增删槽之前），并发在飞时
+     * 拉取可能先于增删执行，拿到的是增删前的世界——结果帧丢弃重拉，
+     * 保守但永不呈现假数据。 */
+    void StartReload()
+    {
+        if (g_rs.fetchInFlight)
+            return;
+        GuiPipe::PendingResult p = GuiPipe::SubmitFetchRules();
+        if (p.slot >= 0 || p.slot == -2)
+        {
+            g_rs.fetchPend = p;
+            g_rs.fetchInFlight = true;
+            if (g_rs.mutateInFlight)
+                g_rs.fetchStale = true;
         }
     }
 
@@ -190,10 +225,11 @@ namespace
         return clicked;
     }
 
-    /* 提交新增：表单校验 → GuiPipe::AddRule → 重拉。校验纪律与契约对齐：
-     * 进程/目标非空、不含 TAB/换行（契约无转义层）；prefix 与 wildcard
-     * 互斥（flags 单值域，契约成文）；wildcard 时目标按 "*" 强制——
-     * 与 RsRules 匹配语义（wildcard 且目标为 "*" 通配一切）对齐。 */
+    /* 提交新增：表单校验 → 异步入队（结果完成帧落状态并触发重拉）。
+     * 校验纪律与契约对齐：进程/目标非空、不含 TAB/换行（契约无转义层）；
+     * prefix 与 wildcard 互斥（flags 单值域，契约成文）；wildcard 时
+     * 目标按 "*" 强制——与 RsRules 匹配语义（wildcard 且目标为 "*"
+     * 通配一切）对齐。 */
     void SubmitAdd()
     {
         g_rs.formError[0] = '\0';
@@ -231,20 +267,22 @@ namespace
         if (g_rs.addWildcard)
             target = "*";
 
-        GuiPipe::SimpleResult r = GuiPipe::AddRule(action, kind,
-                                                   g_rs.addProcess, target, flags);
-        if (!r.ok)
+        /* 异步入队（issue #36）：入队即返，成功/失败在完成帧落状态
+         * （见 RenderPage 的 Poll 段）。入队失败（队瞬满/参数拒）视同
+         * 本地校验错，行内提示。 */
+        GuiPipe::PendingResult p = GuiPipe::SubmitAddRule(action, kind,
+                                                          g_rs.addProcess, target, flags);
+        if (p.slot < 0 && p.slot != -2)
         {
             std::snprintf(g_rs.formError, sizeof(g_rs.formError),
-                          "新增失败：%s", r.error.c_str());
+                          "新增未发出（管道队列忙或参数非法），请再点一次");
             return;
         }
-        g_rs.showAdd = false;
-        g_rs.infoFade = 1.0f;
-        std::snprintf(g_rs.lastInfo, sizeof(g_rs.lastInfo), "%s",
-                      "规则已新增");
-        g_rs.lastError[0] = '\0';
-        Reload();
+        g_rs.mutatePend = p;
+        g_rs.mutateInFlight = true;
+        g_rs.mutateWasAdd = true;
+        if (g_rs.fetchInFlight)
+            g_rs.fetchStale = true; /* 在飞拉取先于增删入队——结果是增删前的世界 */
     }
 
     void SubmitDelete()
@@ -252,18 +290,18 @@ namespace
         if (g_rs.selected < 0 || g_rs.selected >= (int)g_rs.snapshot.rows.size())
             return;
         RS_U64 serial = g_rs.snapshot.rows[(size_t)g_rs.selected].serial;
-        GuiPipe::SimpleResult r = GuiPipe::DeleteRule(serial);
-        if (!r.ok)
+        GuiPipe::PendingResult p = GuiPipe::SubmitDeleteRule(serial);
+        if (p.slot < 0 && p.slot != -2)
         {
             std::snprintf(g_rs.lastError, sizeof(g_rs.lastError),
-                          "删除失败：%s", r.error.c_str());
-            g_rs.lastInfo[0] = '\0';
+                          "删除未发出（管道队列忙），请再点一次");
             return;
         }
-        g_rs.infoFade = 1.0f;
-        std::snprintf(g_rs.lastInfo, sizeof(g_rs.lastInfo), "%s", "规则已删除");
-        g_rs.lastError[0] = '\0';
-        Reload();
+        g_rs.mutatePend = p;
+        g_rs.mutateInFlight = true;
+        g_rs.mutateWasAdd = false;
+        if (g_rs.fetchInFlight)
+            g_rs.fetchStale = true; /* 同上：在飞拉取结果按陈旧处理 */
     }
 
     /* 新增子窗口：模态形（同一帧内盖在主表上层；v1 不做真 modal，
@@ -331,10 +369,12 @@ namespace
             ImGui::PopStyleColor();
         }
 
-        /* 提交/取消 */
+        /* 提交/取消——在飞期间提交禁用（连点只发一条；管道队列串行，
+         * 结果回帧后自然解禁） */
         static float submitAnim = 0.0f;
         static float cancelAnim = 0.0f;
-        if (ToolButton("##submitadd", ICON_FA_CHECK "  确定新增", &submitAnim, 140.0f, dt, true))
+        if (ToolButton("##submitadd", ICON_FA_CHECK "  确定新增", &submitAnim, 140.0f, dt,
+                       !g_rs.mutateInFlight))
             SubmitAdd();
         ImGui::SameLine();
         if (ToolButton("##canceladd", "取消", &cancelAnim, 90.0f, dt, true))
@@ -356,8 +396,61 @@ void GuiRules::RenderPage(bool* pipesDirty)
     if (pipesDirty != NULL)
         *pipesDirty = false;
 
-    if (!g_rs.loaded)
-        Reload();
+    /* 增删完成帧置位的脏标记兑现（跨帧语义：完成帧与点击帧不一是
+     * 同一帧——异步入队后结果晚一个往返才到，pipesDirty 的呈现点
+     * 在结果帧而不在点击帧） */
+    if (g_rs.pipesDirtyOut)
+    {
+        if (pipesDirty != NULL)
+            *pipesDirty = true;
+        g_rs.pipesDirtyOut = false;
+    }
+
+    /* ---- 在飞请求的完成消费（issue #36：UI 帧内只消费已到数据）---- */
+    if (g_rs.fetchInFlight && GuiPipe::PollReady(g_rs.fetchPend))
+    {
+        GuiPipe::RulesResult r = GuiPipe::TakeRules(g_rs.fetchPend);
+        g_rs.fetchInFlight = false;
+        if (g_rs.fetchStale)
+        {
+            /* 陈旧拉取（增删前发出的）：结果丢弃，立即补拉——服务端
+             * 是唯一事实源，增删后的真相必须重新上桌 */
+            g_rs.fetchStale = false;
+            g_rs.loaded = false;
+        }
+        else
+        {
+            ApplyFetchResult(std::move(r));
+        }
+    }
+    if (g_rs.mutateInFlight && GuiPipe::PollReady(g_rs.mutatePend))
+    {
+        GuiPipe::SimpleResult r = GuiPipe::TakeSimple(g_rs.mutatePend);
+        g_rs.mutateInFlight = false;
+        if (r.ok)
+        {
+            g_rs.infoFade = 1.0f;
+            std::snprintf(g_rs.lastInfo, sizeof(g_rs.lastInfo), "%s",
+                          g_rs.mutateWasAdd ? "规则已新增" : "规则已删除");
+            g_rs.lastError[0] = '\0';
+            g_rs.formError[0] = '\0';
+            g_rs.showAdd = false;
+            g_rs.pipesDirtyOut = true; /* 增删生效：通知 GuiMain 提前心跳 */
+            StartReload();             /* 服务端是唯一事实源，快照立即重拉 */
+        }
+        else
+        {
+            std::snprintf(g_rs.mutateWasAdd ? g_rs.formError : g_rs.lastError,
+                          g_rs.mutateWasAdd ? sizeof(g_rs.formError) : sizeof(g_rs.lastError),
+                          "%s失败：%s", g_rs.mutateWasAdd ? "新增" : "删除",
+                          r.error.c_str());
+            if (!g_rs.mutateWasAdd)
+                g_rs.lastInfo[0] = '\0';
+        }
+    }
+
+    if (!g_rs.loaded && !g_rs.fetchInFlight)
+        StartReload();
 
     /* ---- 工具行：过滤框 + 新增 + 删除 + 刷新（+右对齐计数）----
      * 行首记下行宽（光标流内 GetContentRegionAvail 的剩余是到行右缘
@@ -381,18 +474,29 @@ void GuiRules::RenderPage(bool* pipesDirty)
         }
         ImGui::SameLine();
 
-        bool canDel = g_rs.selected >= 0 &&
+        bool canDel = !g_rs.mutateInFlight &&
+                      g_rs.selected >= 0 &&
                       g_rs.selected < (int)g_rs.snapshot.rows.size();
         if (ToolButton("##delrule", ICON_FA_TRASH "  删除选中", &g_rs.delBtnAnim, 130.0f, dt, canDel))
-        {
             SubmitDelete();
-            if (pipesDirty != NULL)
-                *pipesDirty = true;
+        /* 选中行提示（issue #36 第三项）：过滤视图下选中行可能已被滤出
+         * 视野，删除按钮可用但删的是看不见的行——tooltip 亮出选中行
+         * 的进程/目标，删什么一眼可核；行被过滤出视野时（删的是看不见
+         * 的行）追加一行明示。只在可用态挂：禁用态本就删不动，无需说明
+         * （且禁用态 = 未选中或在飞，没有可说的行）。 */
+        if (canDel && ImGui::IsItemHovered())
+        {
+            const GuiPipe::RuleRow& sel = g_rs.snapshot.rows[(size_t)g_rs.selected];
+            bool filteredOut = !ContainsCaseInsensitive(sel.process.c_str(), g_rs.filter);
+            ImGui::SetTooltip("将删除选中行：\n进程：%s\n目标：%s%s",
+                              sel.process.c_str(), sel.target.c_str(),
+                              filteredOut ? "\n（该行当前被过滤出视野——删的是看不见的行）" : "");
         }
         ImGui::SameLine();
 
-        if (ToolButton("##refreshrules", ICON_FA_ROTATE "  刷新", &g_rs.refreshBtnAnim, 100.0f, dt, true))
-            Reload();
+        if (ToolButton("##refreshrules", ICON_FA_ROTATE "  刷新", &g_rs.refreshBtnAnim, 100.0f, dt,
+                       !g_rs.fetchInFlight))
+            StartReload();
 
         /* 行数统计右对齐 */
         char cnt[64];
@@ -502,7 +606,9 @@ void GuiRules::RenderPage(bool* pipesDirty)
                 ImGui::TableNextRow();
                 ImGui::TableNextColumn();
                 ImGui::PushStyleColor(ImGuiCol_Text, RsTheme::Color::TextDim);
-                if (g_rs.snapshot.ok)
+                if (g_rs.fetchInFlight)
+                    ImGui::TextUnformatted("（规则拉取中……）");
+                else if (g_rs.snapshot.ok)
                     ImGui::TextUnformatted("（无规则——点「新增规则」或等弹框决策落规则）");
                 else
                     ImGui::TextUnformatted("（规则拉取失败——服务未起跑？）");
