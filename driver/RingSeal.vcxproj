@@ -48,7 +48,26 @@
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <Link>
-      <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\fltMgr.lib;$(DDK_LIB_PATH)\fwpkclnt.lib;$(DDK_LIB_PATH)\fwpmk.lib</AdditionalDependencies>
+      <!-- 依赖表钉死（五版诊断 + 官方样例原文逐字核对，三层事实）：
+           ① 不链 fwpmk.lib：MSDN 各 Fwpm* API 页写的「Library: fwpmk.lib」
+           是文档惯性（沿自用户态管理面 fwpmk.dll），真实 WDK 的 km 库
+           目录里没有这个文件——CI 实锤 LNK1181 cannot open input file
+           "...\10.0.26100.0\km\x64\fwpmk.lib"（同表 fltMgr/fwpkclnt 排它
+           之前且都打开成功，缺的只有它）。勿按 MSDN 加回：加了即 LNK1181。
+           ② fwpkclnt.lib 供函数面：内核态 Fwpm*（引擎/过滤器/子层管理
+           面）与 Fwps*（callout/挂起运行面）的函数导入符号全在此库——
+           微软官方 WFP 样例 stmedit（StreamEdit.c 在内核调 FwpmCalloutAdd0/
+           FwpmFilterAdd0）、msnmntr、inspect 的 vcxproj 均无 fwpmk.lib 即成。
+           ③ uuid.lib 供 GUID 数据面：FWPM_LAYER_* 层 GUID 在 fwpmk.h 里
+           走 extern 声明（NetOps.c 按 msnmntr 序不开 INITGUID，见其头注），
+           定义体在 uuid.lib——fwpkclnt 只供函数不供 GUID。官方三样例
+           依赖表清一色 fwpkclnt.lib + uuid.lib（msnmntr: ntoskrnl;wdmsec;
+           fwpkclnt;uuid，stmedit/inspect 同款再带 ndis；三样例中唯 stmedit
+           在内核引用 &FWPM_LAYER_* 且全工程无 INITGUID——GUID 定义必由
+           该表供出，2026-12-28 对 msnmntr/stmedit/inspect 三 vcxproj 原文
+           逐字复核）。勿删 uuid：删了 FWPM_LAYER_ALE_AUTH_CONNECT_V4/V6
+           两个 extern 数据符号即 LNK2001。 -->
+      <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\fltMgr.lib;$(DDK_LIB_PATH)\fwpkclnt.lib;$(DDK_LIB_PATH)\uuid.lib</AdditionalDependencies>
     </Link>
     <ClCompile>
       <!-- NDIS60;NDIS_SUPPORT_NDIS6：只活在工程预处理定义里的一块，
@@ -87,7 +106,10 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <Link>
-      <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\fltMgr.lib;$(DDK_LIB_PATH)\fwpkclnt.lib;$(DDK_LIB_PATH)\fwpmk.lib</AdditionalDependencies>
+      <!-- 与 Release 同源：不链 fwpmk.lib（km 库目录无此文件，LNK1181）、
+           补链 uuid.lib（FWPM_LAYER 层 GUID 数据定义所在，缺之即 LNK2001）
+           ——三层事实与样例证据全文见 Release 配置 Link 注释。 -->
+      <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\fltMgr.lib;$(DDK_LIB_PATH)\fwpkclnt.lib;$(DDK_LIB_PATH)\uuid.lib</AdditionalDependencies>
     </Link>
     <ClCompile>
       <!-- 与 Release 同源：NDIS6 宏面与 C4201/C4214 标配关闭 -->
