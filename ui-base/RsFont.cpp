@@ -1,13 +1,13 @@
 /*
  * RsFont.cpp — 系统字体 fallback 链 + FontAwesome 图标合并。
  *
- * 主链（所有者裁定，按字面落地）：Segoe UI 主字体 → Microsoft YaHei UI
- * （微软雅黑）以 MergeMode 合并。glyph ranges 用
+ * 主链（2026-12-25 裁定，CLAUDE.md「UI 风格基线」第 1 条）：微软雅黑
+ * （msyh）首位，Segoe UI 作纯英文系统降级位。glyph ranges 用
  * GetGlyphRangesChineseSimplifiedCommon——覆盖 ASCII + 半角全角 +
  * 日文假名 + 2500 常用简体汉字，界面文案与日志片段的中文部分不会出
  * 豆腐块。v1.93.1 的合并语义是逐 codepoint、首源优先（详见
- * LoadDefaultChain 处注释）：拉丁/数字/半角标点出 Segoe，CJK 由雅黑
- * 补齐，互不覆盖。
+ * LoadDefaultChain 处注释）：雅黑首位则 ASCII 与 CJK 同走雅黑，
+ * 整体字形统一。
  *
  * 实现注意：imgui v1.92+ 的 AddFontFromFileTTF 内部会读文件并转交
  * 所有权，直接给它路径即可；图标字体同理，但路径在 exe 旁的 fonts/
@@ -27,7 +27,6 @@ namespace
     struct FontCandidate
     {
         const wchar_t* file_name;   /* %WINDIR%\Fonts 下的文件名 */
-        bool          has_cjk;      /* 是否自带中文字形（决定主/合并角色） */
         const char*    debug_name;  /* 调试标注用 */
     };
 
@@ -58,26 +57,29 @@ bool RsFont::LoadDefaultChain(ImGuiIO& io, const wchar_t* exe_dir)
      * 存储，无需自管生命周期。 */
     const ImWchar* ranges = atlas->GetGlyphRangesChineseSimplifiedCommon();
 
-    /* 主链（所有者裁定，按字面落地）：Segoe UI → Microsoft YaHei UI。
-     * v1.93.1 的合并语义是**逐 codepoint、首源优先**，不是旧 atlas 的
-     * 物理覆写：ImFontBaked_BuildLoadGlyph 按 font->Sources（= AddFont
-     * 顺序）取第一个含该字形的源，已烘焙的 codepoint 后续源不再改写
+    /* 主链（2026-12-25 裁定，CLAUDE.md「UI 风格基线」第 1 条）：雅黑
+     * （msyh）首位，Segoe UI 作纯英文系统降级位。v1.93.1 的合并语义
+     * 是**逐 codepoint、首源优先**，不是旧 atlas 的物理覆写：
+     * ImFontBaked_BuildLoadGlyph 按 font->Sources（= AddFont 顺序）取
+     * 第一个含该字形的源，已烘焙的 codepoint 后续源不再改写
      * （FindGlyph 查表短路）；DX11 的 legacy 预载路径
-     * （ImFontAtlasBuildLegacyPreloadAllGlyphRanges）同样按源序。因此
-     * 裁定链可以按字面落：Segoe 作主字体，雅黑 MergeMode 合并——
-     * 拉丁/数字/半角标点出 Segoe，CJK 由雅黑补齐，互不覆盖。
-     * Segoe 缺席的机器上雅黑升为单主字体（拉丁也一并顶上）；表中
-     * 再往后的 DengXian/SimSun 是裁定对之外的兜底，仅当前面全缺席时
-     * 上岗。任何候选都没加载到时返回 false——按基线不允许降级
-     * ProggyClean，调用方按初始化失败处理。 */
+     * （ImFontAtlasBuildLegacyPreloadAllGlyphRanges）同样按源序。雅黑
+     * 自带完整 ASCII 且主字体加载即作链上首源，故雅黑首位下拉丁/数字/
+     * 半角标点同走雅黑——裁定语义「整体字形统一」正赖此成立，无需再
+     * 合并任何西文字体。链序：msyh.ttc/msyh.ttf 首位；Segoe 只在全部
+     * CJK 候选（雅黑、DengXian、SimSun——中文 Windows 装机面至少有其
+     * 一）缺席的纯英文系统上才轮到上岗，作降级位；DengXian/SimSun 是
+     * CJK 兜底，排在 Segoe 之前以保双语界面字形统一。任何候选都没
+     * 加载到时返回 false——按基线不允许降级 ProggyClean，调用方按
+     * 初始化失败处理。 */
     constexpr FontCandidate kChain[] = {
-        { L"segoeui.ttf", false, "Segoe UI" },
-        { L"msyh.ttc",    true,  "Microsoft YaHei UI" },
-        { L"msyh.ttf",    true,  "Microsoft YaHei" },
-        { L"Deng.ttf",    true,  "DengXian" },
-        { L"simsun.ttc",  true,  "SimSun" },
+        { L"msyh.ttc",    "Microsoft YaHei UI" },
+        { L"msyh.ttf",    "Microsoft YaHei" },
+        { L"Deng.ttf",    "DengXian" },
+        { L"simsun.ttc",  "SimSun" },
+        { L"segoeui.ttf", "Segoe UI" },
     };
-    const FontCandidate* primary = nullptr;
+    bool loaded = false;
     for (const FontCandidate& cand : kChain)
     {
         wchar_t path[MAX_PATH];
@@ -91,41 +93,11 @@ bool RsFont::LoadDefaultChain(ImGuiIO& io, const wchar_t* exe_dir)
         cfg.FontLoaderFlags = 0; /* freetype 默认 hinting；微调挂点保留 */
         if (atlas->AddFontFromFileTTF(path_utf8, BaseSizePixels, &cfg, ranges) == nullptr)
             continue; /* 文件在但加载失败（损坏/权限）——顺延到链上下一个 */
-        primary = &cand;
+        loaded = true;
         break;
     }
-    if (primary == nullptr)
+    if (!loaded)
         return false;
-
-    /* 裁定链第二级：主字体不含 CJK（即 Segoe 上岗）时，把雅黑以
-     * MergeMode 合并进来补中文段。首源优先语义下主字体已含的
-     * codepoint 不会被合并源覆盖，故合并传同一份中文常用集 ranges，
-     * legacy 预载按源序把 Segoe 缺的字形 build 时一次烘齐；合并源
-     * 显式同 SizePixels（ref_size 相同，布局 scale=1，字形按各自基线
-     * 落位，无需 GlyphOffset）。雅黑缺席时顺次 DengXian/SimSun 兜底；
-     * 全部缺席则界面以西文字体运行、不按失败处理——该装机面上中文
-     * 本就无字体可渲染，杀掉整个应用只会更糟。 */
-    if (!primary->has_cjk)
-    {
-        for (const FontCandidate& cand : kChain)
-        {
-            if (!cand.has_cjk)
-                continue;
-            wchar_t path[MAX_PATH];
-            if (!BuildSystemFontPath(path, MAX_PATH, cand.file_name) || !FileExists(path))
-                continue;
-
-            char path_utf8[MAX_PATH * 3];
-            WideCharToMultiByte(CP_UTF8, 0, path, -1, path_utf8, sizeof(path_utf8), nullptr, nullptr);
-
-            ImFontConfig merge_cfg;
-            merge_cfg.MergeMode = true;
-            merge_cfg.FontLoaderFlags = 0;
-            if (atlas->AddFontFromFileTTF(path_utf8, BaseSizePixels, &merge_cfg, ranges) != nullptr)
-                break; /* 链上第一个合并成功即止——更后的只是兜底 */
-            /* 加载失败继续试下一个兜底（AddFont 内部有回滚，不留残源） */
-        }
-    }
 
     /* FontAwesome 图标合并——MergeMode 进主字体。图标字体是私有使用区
      * codepoint（U+E005–U+F8FF），与文字 ranges 不冲突。找不到图标文件
