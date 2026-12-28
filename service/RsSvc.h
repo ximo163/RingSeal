@@ -189,9 +189,18 @@ int  SvcRulesClearAll(void);
 
 /* 弹框六决策落规则（SvcDriver 回执路径调用）：*_ONCE 不落返回 0；
  * *ALL → process 精确 + target "*" + WILDCARD；*TARGET → process/target
- * 双精确（flags=0）——翻译语义与内核 KRuleFromDecision 逐字一致。 */
+ * 双精确（flags=0）——翻译语义与内核 KRuleFromDecision 逐字一致。
+ * net 类 *TARGET 走 SvcRulesNetAddTarget 解析展开面（issue #39）。 */
 int  SvcRulesLandDecision(RS_U32 decision, RS_U32 kind,
                           const WCHAR *process, const WCHAR *target);
+
+/* net 类规则入库面（issue #39）：目标为域名形时 GetAddrInfoW 解析、
+ * 每个 A/AAAA 结果落一条等价 ip:port 规则（多地址全展开，口照原词；
+ * 无口/口 0 按纯 IP 任意端口契约形展开）；IP 字面量形直落入表。
+ * 解析失败/畸形目标返回 0——调用方如实报错，不落静默空规则。
+ * file 类规则仍走 SvcRulesAddRule 直入（本面只管 net 目标）。 */
+int  SvcRulesNetAddTarget(RS_U32 action, const WCHAR *process,
+                          const WCHAR *target, RS_U32 flags);
 
 /* 内核全量同步：CLEAR + 分批 SET。未连接返回 0 不算错误（连接成功时
  * 会补一次全量）；连接下失败返回 0（调用方记日志）。 */
@@ -264,5 +273,24 @@ void   SvcLogResampleBootAnchor(void);
 
 int  SvcUiPipeStart(void);
 void SvcUiPipeStop(void);
+
+/* ------------------------------------------------------------------ */
+/* SvcDns — 域名目标的服务侧解析展开（issue #39）                        */
+/*                                                                      */
+/* 契约背景：内核联网匹配面只认字面 ip:port（IP-only 契约）——域名形       */
+/* 目标必须在本面展开成等价 ip:port 规则后才入表，否则静默永不命中。     */
+/* 解析时效取舍：一次性快照（v1 简单形）——解析发生在入库当下，域名后续   */
+/* 改指不追随，无后台重解析（成文于 SvcDns.c 头注）。                    */
+/* ------------------------------------------------------------------ */
+
+/* 展开回调：逐地址递出格式化好的 ip[:port] 目标串；返回 0 中断展开。 */
+typedef int (*SvcDnsTargetCb)(const WCHAR *targetWide, void *ctx);
+
+/* 解析 hostWide（纯域名主机段，已剥口）并逐 A/AAAA 结果回调。
+ * port/hasPort 是原词端口事实——口 0 与无口同按纯 IP 任意端口契约形
+ * 展开（无端口段）。解析失败/零结果/回调中断返回 0；至少一条递出
+ * 返回 1。 */
+int  SvcDnsResolveExpand(const WCHAR *hostWide, unsigned int port, int hasPort,
+                         SvcDnsTargetCb cb, void *ctx);
 
 #endif /* RS_SVC_H */

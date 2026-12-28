@@ -355,6 +355,20 @@ SvcUiHandleRuleAdd(HANDLE pipe, HANDLE ioEvent, const char *verb, char *line)
         return SvcUiWriteStr(pipe, ioEvent, "ERR\tbad encoding\nEND\n");
     }
 
+    /* net 类精确形走域名解析展开面（issue #39）：域名形目标经
+     * GetAddrInfoW 解析落等价 ip:port 规则，解析失败/畸形词如实
+     * 报 ERR——不落静默空规则（用户加「example.com:443」必须要么
+     * 生效要么看到错，不能 UI 报 OK 内核当无规则）。
+     * 通配/prefix 与 file 类仍走直入面。 */
+    if (kind == RS_KIND_NET && flags == 0) {
+        if (!SvcRulesNetAddTarget(action, (const WCHAR *)process,
+                                  (const WCHAR *)target, flags)) {
+            return SvcUiWriteStr(pipe, ioEvent,
+                                 "ERR\tnet target resolve failed or malformed\nEND\n");
+        }
+        return SvcUiWriteStr(pipe, ioEvent, "OK\nEND\n");
+    }
+
     if (!SvcRulesAddRule(action, kind, (const WCHAR *)process,
                          (const WCHAR *)target, flags, &serial)) {
         return SvcUiWriteStr(pipe, ioEvent, "ERR\trule rejected\nEND\n");
