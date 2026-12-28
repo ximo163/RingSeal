@@ -156,6 +156,23 @@ void    KCommUninit(void);
 RS_U32 KCommAsk(_Inout_ RS_KERNEL_ASK *ask);
 
 /* ------------------------------------------------------------------ */
+/* NetOps — 联网管控（issue #4）：WFP callout 在 ALE_AUTH_CONNECT         */
+/*   （v4+v6）按「进程 + 目标 IP:port」判控。规则 allow/block 即决；     */
+/*   无规则/ask 异步挂起（ALE 层规范悬置面 FwpsPendOperation0/           */
+/*   FwpsCompleteOperation0）等弹框回执，完成后引擎再授权重判。          */
+/*   卸载安全：NetStop 排空在途挂起（引用计数 + 事件）后才解注册         */
+/*   callout——次序与理由见 NetOps.c NetStop 头注。                       */
+/*                                                                      */
+/*   NetStart 收 DriverObject——FwpsCalloutRegister1 需要本驱动一只      */
+/*   设备对象作注册锚，NetOps.c 内部 IoCreateDevice 自建无名控制         */
+/*   设备对象、NetStop 回收（minifilter 体系不另立设备对象，见           */
+/*   NetOps.c 头注）。                                                   */
+/* ------------------------------------------------------------------ */
+
+NTSTATUS NetStart(_In_ PDRIVER_OBJECT driverObject);
+void     NetStop(void);
+
+/* ------------------------------------------------------------------ */
 /* FileOps — 文件拦截面（issue #3）：三个 IRP_MJ pre-callback            */
 /*   CREATE：DesiredAccess 映射 READ/WRITE（同有按写报）；WRITE：已开    */
 /*   文件复查写意图，分页 IO 硬旁路；SET_INFORMATION：改名/删除/基础     */

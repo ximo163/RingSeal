@@ -48,10 +48,68 @@
   </PropertyGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <Link>
-      <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\fltMgr.lib</AdditionalDependencies>
+      <!-- 依赖表钉死（六版诊断：②证据面自「样例无 fwpmk.lib 即成」升级为
+           MS DDI 官方条目逐字；③经 attempt 2 的 LNK1181 实锤改判——GUID
+           面 TU 自足，链接表只剩文件在 runner 实测在位的库）：
+           ① 不链 fwpmk.lib：真实 WDK 的 km 库目录里没有这个文件——CI
+           实锤 LNK1181 cannot open input file
+           "...\10.0.26100.0\km\x64\fwpmk.lib"（同表 fltMgr/fwpkclnt 排它
+           之前且都打开成功，缺的只有它）。MSDN 各 Fwpm* API 页写的
+           「Library: fwpmk.lib」与 runner 实况不符（沿自用户态管理面的
+           文档惯性）；现行 DDI 条目已列 fwpkclnt.lib（见②）。勿按旧页
+           加回：加了即 LNK1181。
+           ② fwpkclnt.lib 供函数面：内核态 Fwpm*（引擎/子层/callout/
+           过滤器管理面）与 Fwps*（callout/挂起/完成运行面）的函数导入
+           符号全在此库——MS DDI 官方条目逐字（2026-12-28 取
+           learn.microsoft.com/windows-hardware/drivers/ddi/fwpmk/）：
+           FwpmEngineOpen0、FwpmCalloutAdd0、FwpmFilterAdd0 三页
+           Requirements 表均「Header: fwpmk.h / Library: Fwpkclnt.lib」；
+           样例侧 msnmntr 与 stmedit 两 vcxproj 原文逐字同判（2026-12-28
+           复核）：均链 $(DDK_LIB_PATH) 前缀的 ntoskrnl/wdmsec/fwpkclnt
+           （stmedit 再带 ndis）加裸名 uuid.lib，WFP 面无 fwpmk.lib 即成
+           （stmedit StreamEdit.c 在内核调 FwpmCalloutAdd0/FwpmFilterAdd0）。
+           ③ 不链 uuid.lib（六版改判；attempt 2 死于此）：attempt 2 按样例
+           依赖表补 uuid.lib 时带上 $(DDK_LIB_PATH) 前缀钉进 km 目录——
+           runner WDK 的 km\x64 里同样没有 uuid.lib，LNK1181 cannot open
+           input file "...\10.0.26100.0\km\x64\\uuid.lib" 实锤；样例表里
+           的 uuid.lib 是无前缀裸名（靠库搜索路径解析），前缀即死。且本
+           项目根本无需它：FWPM_LAYER_ALE_AUTH_CONNECT_V4/V6 是
+           km/fwpmk.h 内带值的 DEFINE_GUID 条目，NetOps.c 以
+           #include <initguid.h>（ntddk.h 后、fwpmk.h 前）把 DEFINE_GUID
+           切到 DECLSPEC_SELECTANY 定义形、本 TU 自落定义——selectany
+           链接期 COMDAT 合并零 LNK2005 面，闭合域逐头复核无重名。GUID
+           数据面 TU 自足（机制全文见 NetOps.c include 处块注）。勿加回
+           uuid：带前缀即 LNK1181，裸名则把链接成败押在 runner 的库搜
+           索路径上，两形皆劣于 TU 自足。 -->
+      <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\fltMgr.lib;$(DDK_LIB_PATH)\fwpkclnt.lib</AdditionalDependencies>
     </Link>
     <ClCompile>
+      <!-- NDIS60;NDIS_SUPPORT_NDIS6：只活在工程预处理定义里的一块，
+           源码面永远看不见——fwpsk.h 经 fwpstypes.h 自引 ndis.h，而
+           NET_BUFFER_LIST 族类型全在 ndis.h 的 NDIS6 环境宏守卫段内：
+           工程不定义时 ndis.h 照样解析成功、零错误，但 NDIS6 段整体
+           被编译掉、类型缺席，fwpsk.h 里第一个拿 NET_BUFFER_LIST 做
+           形参的原型当场断解析、其后全是「重定义」级联（本单前三轮
+           CI 同因 102 错早停的实锤）。对齐微软官方 WFP 样例 msnmntr
+           （Windows-driver-samples network/trans/msnmntr/sys/
+           msnmntr.vcxproj x64 配置）原样追加这两个宏。不带同行其余
+           宏：POOL_NX_OPTIN_AUTO 是池 NX 选择加入宏，须配 DriverEntry
+           的 ExInitializeDriverRuntime，本单不引入；旧模板宏
+           （BINARY_COMPATIBLE=0/NT/UNICODE/_UNICODE）与本仓其余 TU
+           无关（其余 TU 无此宏已全绿），不引入。 -->
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);NDIS60;NDIS_SUPPORT_NDIS6</PreprocessorDefinitions>
       <WarningLevel>Level4</WarningLevel>
+      <!-- 4201（无名 struct/union）与 4214（位域类型）：ndis.h 系
+           WDK 头自带写法的升级面——WDK 官方驱动模板的标配关闭项；
+           只关这几号，/WX 与 Level4 保持不动。 -->
+      <DisableSpecificWarnings>4201;4214;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <!-- /utf-8：CLAUDE.md 约定 MSVC 工程一律带 /utf-8——仓内源文件
+           编码 UTF-8 且注释含中文，无 BOM 时 MSVC 默认按 ANSI 代码页
+           解读；注释完好的 TU 靠 tokenizer 的注释容忍侥幸通过，一旦
+           注释结构破损（本单 attempt 2 的 276–283 行）中文落到代码态
+           即 C3872/C2143 级联。其余四个工程（service/popup/gui/
+           ui-base）均已带，驱动工程补上对齐。 -->
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);..\common</AdditionalIncludeDirectories>
       <ExceptionHandling>
       </ExceptionHandling>
@@ -62,10 +120,20 @@
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <Link>
-      <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\fltMgr.lib</AdditionalDependencies>
+      <!-- 与 Release 同源：不链 fwpmk.lib（km 库目录无此文件，LNK1181）、
+           不链 uuid.lib（km 目录无此文件，attempt 2 即死于 $(DDK_LIB_PATH)
+           前缀钉死；层 GUID 由 NetOps.c 的 initguid.h 在 TU 内自落定义）
+           ——六版诊断全文见 Release 配置 Link 注释。 -->
+      <AdditionalDependencies>%(AdditionalDependencies);$(DDK_LIB_PATH)\fltMgr.lib;$(DDK_LIB_PATH)\fwpkclnt.lib</AdditionalDependencies>
     </Link>
     <ClCompile>
+      <!-- 与 Release 同源：NDIS6 宏面与 C4201/C4214 标配关闭 -->
+      <PreprocessorDefinitions>%(PreprocessorDefinitions);NDIS60;NDIS_SUPPORT_NDIS6</PreprocessorDefinitions>
       <WarningLevel>Level4</WarningLevel>
+      <!-- 与 Release 同源：ndis.h 系头的 C4201/C4214 标配关闭 -->
+      <DisableSpecificWarnings>4201;4214;%(DisableSpecificWarnings)</DisableSpecificWarnings>
+      <!-- 与 Release 同源：/utf-8 源编码 -->
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
       <AdditionalIncludeDirectories>%(AdditionalIncludeDirectories);..\common</AdditionalIncludeDirectories>
       <ExceptionHandling>
       </ExceptionHandling>
@@ -81,6 +149,7 @@
     <ClCompile Include="KLog.c" />
     <ClCompile Include="KComm.c" />
     <ClCompile Include="FileOps.c" />
+    <ClCompile Include="NetOps.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="RingSeal.h" />
