@@ -3,8 +3,9 @@
  *
  * 协议契约成文于 common/RsProto.h 尾部——两端一份契约，本文件照它实现
  * 服务端，不改两处。词面：STATUS / RULES / LOG<n> / ALLOW|BLOCK|ASK /
- * DEL<serial> / CLIP<on|off|status>（issue #6 实装——#5 的占位已换真实现）；
- * 响应以单独一行 END 收尾。
+ * DEL<serial> / CLIP<on|off|status>（issue #6 实装——#5 的占位已换真实现）/
+ * CLIP_LOG<n> / CLIP_VIEW（issue #40 实装——剪贴板访问记录与内建剪贴板
+ * 槽位查看）；响应以单独一行 END 收尾。
  *
  * 连接模型（issue 明定一次一个连接 + 请求/响应）：
  *   监听线程循环：建实例 → overlapped ConnectNamedPipe（stop 并听）→
@@ -398,6 +399,94 @@ SvcUiHandleDel(HANDLE pipe, HANDLE ioEvent, char *line)
     return SvcUiWriteStr(pipe, ioEvent, "OK\nEND\n");
 }
 
+/* CLIP_LOG<TAB>n（issue #40 实装）：剪贴板访问记录——SvcClip 事件小环
+ * 快照，每行 time<TAB>type<TAB>process<TAB>pid，末行 END。n 语义与
+ * LOG 同口径（缺失/0/非数字按默认 50，上限 RS_UI_LOGPULL_MAX）。 */
+static int
+SvcUiRespondClipLog(HANDLE pipe, HANDLE ioEvent, const char *nstr)
+{
+    RS_CLIP_LOG_ROW *rows = NULL;
+    RS_U32           want = 50;
+    RS_U32           total;
+    RS_U32           i;
+    int              ok = 1;
+    char             line[RS_PROCESS_MAX * 2 + 96];
+
+    if (nstr != NULL && nstr[0] != '\0') {
+        char *end = NULL;
+        long  v   = strtol(nstr, &end, 10);
+
+        if (end != nstr && v > 0) {
+            want = (unsigned long)v > RS_UI_LOGPULL_MAX
+                   ? RS_UI_LOGPULL_MAX : (RS_U32)v;
+        }
+    }
+
+    rows = (RS_CLIP_LOG_ROW *)HeapAlloc(GetProcessHeap(), 0,
+                                        sizeof(RS_CLIP_LOG_ROW) * RS_UI_LOGPULL_MAX);
+    if (rows == NULL) {
+        return SvcUiWriteStr(pipe, ioEvent, "ERR\tout of memory\nEND\n");
+    }
+
+    /* 「最近 n 条」：环内现存全量快照后取尾部（环容量 64 < 上限 256，
+     * 快照成本微不足道；与 LOG 词条同口径成文） */
+    total = SvcClipLogPull(rows, RS_UI_LOGPULL_MAX);
+    if (total > want) {
+        i = total - want;
+    } else {
+        i = 0;
+    }
+
+    for (; i < total && ok; i++) {
+        char procUtf8[RS_PROCESS_MAX * 2];
+
+        SvcUiWideToUtf8(procUtf8, sizeof(procUtf8), rows[i].process);
+        sprintf_s(line, sizeof(line), "%llu\t%s\t%s\t%lu\n",
+                  (unsigned long long)rows[i].timeEpochSec,
+                  rows[i].isCtrlV ? "ctrlv" : "writer",
+                  procUtf8,
+                  (unsigned long)rows[i].pid);
+        ok = SvcUiWriteStr(pipe, ioEvent, line);
+    }
+    if (ok) {
+        ok = SvcUiWriteStr(pipe, ioEvent, "END\n");
+    }
+
+    HeapFree(GetProcessHeap(), 0, rows);
+    return ok;
+}
+
+/* CLIP_VIEW（issue #40 实装）：内建剪贴板槽位——每行
+ * idx<TAB>time<TAB>process，末行 END。环空（未开接管/尚无拷贝）
+ * 一行不给——如实空态（契约成文）。 */
+static int
+SvcUiRespondClipView(HANDLE pipe, HANDLE ioEvent)
+{
+    RS_CLIP_VIEW_ROW rows[8]; /* 环容量上限即 8（RS_CLIP_RING_CAP）——
+                               * 栈上定长，免堆分配 */
+    RS_U32           total;
+    RS_U32           i;
+    int              ok = 1;
+    char             line[RS_PROCESS_MAX * 2 + 96];
+
+    total = SvcClipViewPull(rows, 8);
+
+    for (i = 0; i < total && ok; i++) {
+        char writerUtf8[RS_PROCESS_MAX * 2];
+
+        SvcUiWideToUtf8(writerUtf8, sizeof(writerUtf8), rows[i].writer);
+        sprintf_s(line, sizeof(line), "%lu\t%llu\t%s\n",
+                  (unsigned long)rows[i].idx,
+                  (unsigned long long)rows[i].timeEpochSec,
+                  writerUtf8);
+        ok = SvcUiWriteStr(pipe, ioEvent, line);
+    }
+    if (ok) {
+        ok = SvcUiWriteStr(pipe, ioEvent, "END\n");
+    }
+    return ok;
+}
+
 /* CLIP<TAB>on|off|status（issue #6 实装）：on/off 翻开关（持久化
  * config.tsv + 日志 + 推送弹框 CLIP_MODE）回 OK；status 回一行 1|0。 */
 static int
@@ -471,6 +560,16 @@ SvcUiHandleRequest(HANDLE pipe, HANDLE ioEvent, char *line)
 
         strcpy_s(copy, sizeof(copy), line);
         return SvcUiHandleDel(pipe, ioEvent, copy);
+    }
+    /* CLIP_LOG / CLIP_VIEW 必须先于 CLIP 前缀匹配——两者都以 "CLIP"
+     * 起头，次序颠倒则 CLIP_LOG 被当 CLIP 的非法参数处理（issue #40
+     * 成文次序）。 */
+    if (strncmp(line, "CLIP_LOG", 8) == 0 && (line[8] == '\t' || line[8] == '\0')) {
+        const char *nstr = line[8] == '\t' ? line + 9 : NULL;
+        return SvcUiRespondClipLog(pipe, ioEvent, nstr);
+    }
+    if (strcmp(line, "CLIP_VIEW") == 0) {
+        return SvcUiRespondClipView(pipe, ioEvent);
     }
     if (strncmp(line, "CLIP", 4) == 0 && (line[4] == '\t' || line[4] == '\0')) {
         /* 剪贴板接管开关（issue #6 实装——#5 的 not implemented 占位

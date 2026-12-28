@@ -323,6 +323,32 @@ typedef struct RS_POP_MESSAGE {
 /*                                    on/off 一行 OK 或 ERR<TAB>原因；  */
 /*                                    status 一行 1|0（1=接管开），     */
 /*                                    末行 END）                        */
+/*     CLIP_LOG<TAB>n               → 剪贴板访问记录（issue #40 实装：   */
+/*                                    数据源为 SvcClip 的服务侧剪贴板   */
+/*                                    事件小环——与内核日志环分立，不动   */
+/*                                    SvcLog「svc 事件不进内核环」既     */
+/*                                    有语义），n 语义与 LOG 同口径      */
+/*                                    （缺失/0/非数字按默认 50，上限     */
+/*                                    256；环内不足则全给）。每行一条： */
+/*                                    time<TAB>type<TAB>process<TAB>pid */
+/*                                    ——time 为 Unix epoch 秒（与 LOG   */
+/*                                    同口径：服务侧墙钟化后上桌）；     */
+/*                                    type 为 writer（写入者）或 ctrlv  */
+/*                                    （用户按键放行粘贴，process/pid    */
+/*                                    为粘贴目标进程）；process 为映像  */
+/*                                    全路径 UTF-8，不可考时为空段；    */
+/*                                    末行 END                          */
+/*     CLIP_VIEW                    → 内建剪贴板槽位（issue #40 实装：   */
+/*                                    SvcClip 的 8 槽环形）。每行一槽： */
+/*                                    idx<TAB>time<TAB>process——idx 为  */
+/*                                    环内序位（0 最老，按序递增），    */
+/*                                    time 为 Unix epoch 秒（入环时刻   */
+/*                                    墙钟），process 为写入者映像全    */
+/*                                    路径 UTF-8（不可考为空段）；      */
+/*                                    槽位空/未开接管时一行不给、末行   */
+/*                                    END。文本本体不上桌——查看面只      */
+/*                                    暴露元信息（谁、何时），内容      */
+/*                                    不出服务进程边界                  */
 /*   未知词 → ERR<TAB>unknown request，末行 END。                       */
 /*                                                                    */
 /*   初案词面（issue 成文前的设计形，服务未实装，留档备查）：             */

@@ -157,6 +157,42 @@ int  SvcClipStatus(void);
  * 进事件槽，看护线程拍面消费。frame 契约见 RsProto.h CLIP_EVENT 段。 */
 void SvcClipReportEvent(const RS_POP_MESSAGE *frame);
 
+/* UI 管道拉取面（issue #40，CLIP_LOG / CLIP_VIEW 词条服务端）：
+ * 两份快照结构 + 两份拉取函数。行文本化（UTF-8 转换/TAB 拼接）在
+ * SvcUiPipe 侧——本面只出二进制字段，格式化在锁外。 */
+
+/* 访问记录行：time（Unix epoch 秒，服务侧墙钟化后与 LOG 词条同口径）+
+ * isCtrlV（0=writer 写入者 / 1=ctrlv 用户按键放行粘贴）+ pid +
+ * process（映像全路径，不可考清零串）。 */
+typedef struct RS_CLIP_LOG_ROW {
+    RS_U64   timeEpochSec;
+    RS_U32   pid;
+    RS_U32   isCtrlV;
+    RS_WCHAR process[RS_PROCESS_MAX];
+} RS_CLIP_LOG_ROW;
+
+/* 内建剪贴板槽位行：idx（环内序位，0 最老）+ time（入环时刻，Unix
+ * epoch 秒）+ pid + writer（写入者映像，不可考清零串）。文本本体
+ * 不上桌——契约明定内容不出服务进程边界。 */
+typedef struct RS_CLIP_VIEW_ROW {
+    RS_U32   idx;
+    RS_U64   timeEpochSec;
+    RS_U32   pid;
+    RS_WCHAR writer[RS_PROCESS_MAX];
+} RS_CLIP_VIEW_ROW;
+
+/* 内建剪贴板环容量上限（SvcClip.c 的 RS_CLIP_RING_CAP 同值——拉取侧
+ * 定容快照缓冲的成文口径；SvcClip.c 内有静态断言核对两值一致） */
+#define RS_CLIP_VIEW_MAX 8u
+
+/* 访问记录快照（CLIP_LOG 数据源）：环内现存条目按时间升序抄进 out，
+ * 返回条数（至多 maxCount）。环空/未初始化返回 0——如实空态。 */
+RS_U32 SvcClipLogPull(RS_CLIP_LOG_ROW *out, RS_U32 maxCount);
+
+/* 内建剪贴板槽位快照（CLIP_VIEW 数据源）：环内现存条目按序位
+ * （0 最老）抄进 out，返回条数（至多 maxCount——上限 RS_CLIP_VIEW_MAX）。 */
+RS_U32 SvcClipViewPull(RS_CLIP_VIEW_ROW *out, RS_U32 maxCount);
+
 /* ------------------------------------------------------------------ */
 /* SvcRules — 规则表 + 持久化 + 内核同步                                 */
 /*                                                                      */
