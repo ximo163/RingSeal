@@ -5,19 +5,23 @@
  * 启动序（DriverEntry）：
  *   KRulesInit → KLogInit → KProcessInit（注册进程通知）→
  *   FltRegisterFilter → NetStart（WFP 联网管控面，issue #4）→
- *   KCommInit（通信口）→ FltStartFiltering
- * 卸载序（RsFilterUnload）：
- *   NetStop（排空在途挂起→解注册 callout）→
- *   FltCloseCommunicationPort（KCommUninit）→ FltUnregisterFilter →
- *   KProcessUninit → KRules/KLog 清理
+ *   KTrafficStart（流量统计面，issue #27——NetStart 之后起：
+ *   复用其 WFP 注册锚设备对象）→ KCommInit（通信口）→ FltStartFiltering
+ * 卸载序（RsFilterUnload，严格逆序）：
+ *   KTrafficStop（解注册六层 callout、flow 上下文经引擎回调清空、
+ *   快照释放——必须先于 NetStop：注册锚设备对象由 NetOps 持有并
+ *   在 NetStop 尾部销毁，KTraffic 的 callout 解注册在锚销毁后才
+ *   执行即引擎持悬垂锚）→ NetStop（排空在途挂起→解注册 callout
+ *   →锚回收）→ FltCloseCommunicationPort（KCommUninit）→
+ *   FltUnregisterFilter → KProcessUninit → KRules/KLog 清理
  *
- * 启动序中 NetStart 先于 KCommInit 的取舍：联网管控面的工作线程依赖
- * KCommAsk 履行询问，但 KCommAsk 对「服务未连接」本就有缺省回落——
- * 管控面在通信口建立前短暂按缺省动作运行，语义闭合。卸载序 NetStop
- * 必须在 KCommUninit 之前：在途挂起的履行要调 KCommAsk，通信口先关
- * 会把在途询问全部打成超时回落——虽然语义仍闭合（缺省动作），但
- * 已连服务的正常回执面被无谓截断；更关键的是 NetStop 的排空等待
- * 依赖工作线程正常履行，先断其履行依赖再排空是本末倒置。
+ * KTraffic 的次序位成文（issue #27「NetStart 之后起、逆序停并排空」）：
+ * 启动在 NetStart 之后——注册锚是 NetOps 的设备对象，锚不在则
+ * callout 注册无附着。停止按严格逆序在 NetStop 之前——除锚生命
+ * 周期约束外，统计面本身无 pend 无等待、不依赖 KComm/KProcess
+ * （进程映像查询只在流建立 classify 读取，KProcessUninit 在后
+ * 仍在位），解注册契约即排空（引擎保证回调面清尽后返回）。
+ * 与 NetOps 的弹框排空无相互依赖——两面独立收敛。
  *
  * 注册表参数（RtlQueryRegistryValues 读 HKLM\SYSTEM\CurrentControlSet\
  * Services\RingSeal\Parameters 下两值；键缺失用缺省，不算错误）：
@@ -82,7 +86,12 @@ RsFilterUnload (
 {
     UNREFERENCED_PARAMETER(Flags);
 
-    /* NetStop 先行（理由见文件头注）：排空在途挂起的履行依赖
+    /* KTrafficStop 先于 NetStop（次序理由见文件头注）：注册锚
+     * 设备对象由 NetOps 持有，流量面的六只 callout 必须在锚回收
+     * 前解注册。两面独立收敛、无相互依赖。未启动（KTrafficStart
+     * 失败/未走到）时幂等空转。 */
+    KTrafficStop();
+    /* NetStop 次位（理由见文件头注旧文）：排空在途挂起的履行依赖
      * KCommAsk 与进程映像表，两者都还在位。WFP 面未启动
      * （NetStart 失败/未走到）时 NetStop 幂等空转。 */
     NetStop();
@@ -238,8 +247,32 @@ DriverEntry (
         return status;
     }
 
+    /* KTrafficStart（issue #27）：NetStart 之后起——复用 NetOps 的
+     * WFP 注册锚设备对象（锚必然在位：NetStart 刚成功）。锚 NULL
+     * 是内部矛盾（NetStart 成功即锚在），按失败回滚处理不猜。 */
+    {
+        PDEVICE_OBJECT anchor = NetGetDeviceObject();
+
+        if (anchor == NULL) {
+            NetStop();
+            FltUnregisterFilter(g_RsFilter);
+            g_RsFilter = NULL;
+            KProcessUninit();
+            return STATUS_UNSUCCESSFUL;
+        }
+        status = KTrafficStart(anchor);
+        if (!NT_SUCCESS(status)) {
+            NetStop();
+            FltUnregisterFilter(g_RsFilter);
+            g_RsFilter = NULL;
+            KProcessUninit();
+            return status;
+        }
+    }
+
     status = KCommInit(g_RsFilter);
     if (!NT_SUCCESS(status)) {
+        KTrafficStop();
         NetStop();
         FltUnregisterFilter(g_RsFilter);
         g_RsFilter = NULL;
@@ -250,6 +283,7 @@ DriverEntry (
     status = FltStartFiltering(g_RsFilter);
     if (!NT_SUCCESS(status)) {
         KCommUninit();
+        KTrafficStop();
         NetStop();
         FltUnregisterFilter(g_RsFilter);
         g_RsFilter = NULL;

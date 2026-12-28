@@ -1353,6 +1353,17 @@ fail_device:
 /*                                                                      */
 /*   任何一步失败不跳过后续——卸载路径不把半清理状态留给内核。            */
 /* ------------------------------------------------------------------ */
+/* WFP 注册锚设备对象的只读取用（issue #27：KTraffic 复用同锚注册
+ * 六只 callout——锚生命周期归 NetOps，KTraffic 不自建不销毁；取用
+ * 面只在 RingSeal.c 启动序 NetStart 之后调用，锚必然在位）。 */
+PDEVICE_OBJECT
+NetGetDeviceObject (
+    void
+    )
+{
+    return gNetDeviceObject;
+}
+
 void
 NetStop (
     void

@@ -282,6 +282,51 @@ KCommHandleUserMessage (
         return STATUS_SUCCESS;
     }
 
+    case RS_MSG_TRAFFIC_PULL: {
+        /* 请求体 = msgType + cursor（RS_U64）；应答体 = RS_WIRE_TRAFFIC_BATCH
+         * ——与 LOG_PULL 同形的定宽布局（游标语义不同形：槽位下标
+         * 非 serial，契约 RsProto.h 成文） */
+        struct {
+            RS_U32 msgType;
+            RS_U32 pad;
+            RS_U64 cursor;
+        } *req;
+
+        if (inputLength < sizeof(*req) ||
+            output == NULL || outputLength < sizeof(RS_WIRE_TRAFFIC_BATCH)) {
+            return STATUS_BUFFER_OVERFLOW;
+        }
+        req = (void *)input;
+        KTrafficPull(req->cursor, (RS_WIRE_TRAFFIC_BATCH *)output);
+        if (returnOutputLength != NULL) {
+            *returnOutputLength = sizeof(RS_WIRE_TRAFFIC_BATCH);
+        }
+        return STATUS_SUCCESS;
+    }
+
+    case RS_MSG_PROXY_SYNC: {
+        /* 请求体 = msgType + RS_WIRE_PROXY_SYNC 定宽整帧。帧内串的
+         * NUL 终止校验在 KTrafficProxySync 内做（与规则面同例——
+         * 走线输入不盲信）。覆盖式快照：imageCount/portCount 为 0
+         * 即清空代理面（契约成文）。 */
+        struct {
+            RS_U32 msgType;
+            RS_U32 pad;
+            RS_WIRE_PROXY_SYNC syncMsg;
+        } *req;
+
+        if (inputLength < sizeof(*req)) {
+            return STATUS_BUFFER_OVERFLOW;
+        }
+        req = (void *)input;
+        return KTrafficProxySync(&req->syncMsg);
+    }
+
+    case RS_MSG_TRAFFIC_RESET:
+        /* 无请求体参数、无应答体（与 RULES_CLEAR 同形） */
+        KTrafficReset();
+        return STATUS_SUCCESS;
+
     default:
         /* 未知消息类型：契约外的输入一律拒绝，不静默吞 */
         return STATUS_INVALID_MESSAGE;

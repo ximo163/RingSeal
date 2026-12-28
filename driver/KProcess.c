@@ -150,8 +150,15 @@ KProcessNotifyRoutine (
 
         for (i = 0; i < KPROCESS_MAX_ENTRIES; i++) {
             if (gProcessTable[i].pid == ProcessId) {
+                /* 槽位复用前清全字段——发起链三件套（parentPid/chain/
+                 * chainLen）一并清零：不清则后入住客读到前住客的旧链
+                 * （PID 复用 + 槽位复用叠加即错链归错人） */
                 gProcessTable[i].pid = NULL;
+                gProcessTable[i].parentPid = NULL;
                 gProcessTable[i].imagePath[0] = L'\0';
+                RtlZeroMemory(gProcessTable[i].chain,
+                              sizeof(gProcessTable[i].chain));
+                gProcessTable[i].chainLen = 0;
                 break;
             }
         }
@@ -171,6 +178,10 @@ KProcessNotifyRoutine (
         if (slot < KPROCESS_MAX_ENTRIES) {
             gProcessTable[slot].pid = ProcessId;
             gProcessTable[slot].imagePath[0] = L'\0';
+            gProcessTable[slot].chainLen = 0;
+            RtlZeroMemory(gProcessTable[slot].chain,
+                          sizeof(gProcessTable[slot].chain));
+            gProcessTable[slot].parentPid = NULL;
 
             if (CreateInfo->ImageFileName != NULL) {
                 ULONG srcChars = CreateInfo->ImageFileName->Length / sizeof(WCHAR);
@@ -184,6 +195,57 @@ KProcessNotifyRoutine (
                               CreateInfo->ImageFileName->Buffer,
                               srcChars * sizeof(WCHAR));
                 gProcessTable[slot].imagePath[srcChars] = L'\0';
+            }
+
+            /* 发起链（issue #27）：抄录父 PID 并沿父 PID 在表内上溯，
+             * 最多 RS_KCHAIN_MAX 层。断链（父槽缺席/PID 复用指向已退
+             * 出者）按「记到断点为止」成文；链是创建时刻的快照拷贝，
+             * 先祖此后退出不影响已抄录行。环在层数帽下必然终止——
+             * PID 复用假环的垃圾层级按病态输入接受（文件头注）。 */
+            gProcessTable[slot].parentPid = CreateInfo->ParentProcessId;
+            {
+                HANDLE cur = CreateInfo->ParentProcessId;
+                ULONG  depth = 0;
+                ULONG  guard = 0;   /* 全表遍历次数上界：每深一层至多
+                                     * 扫一遍全表，4 层至多 4 遍——
+                                     * 防任何逻辑病态下的死循环 */
+
+                while (cur != NULL && depth < RS_KCHAIN_MAX &&
+                       guard < RS_KCHAIN_MAX) {
+                    BOOLEAN advanced = FALSE;
+
+                    guard++;
+                    for (i = 0; i < KPROCESS_MAX_ENTRIES; i++) {
+                        if (gProcessTable[i].pid == cur) {
+                            ULONG srcChars = 0;
+
+                            /* 扫描定界在槽容量内（与 KProcessLookup 同
+                             * 防御——抄录路径保证 NUL 终止但查询面不
+                             * 盲信） */
+                            while (srcChars < RS_PROCESS_MAX &&
+                                   gProcessTable[i].imagePath[srcChars] != L'\0') {
+                                srcChars++;
+                            }
+                            if (srcChars > 0) {
+                                RtlCopyMemory(gProcessTable[slot].chain[depth],
+                                              gProcessTable[i].imagePath,
+                                              (srcChars + 1) * sizeof(WCHAR));
+                                depth++;
+                                cur = gProcessTable[i].parentPid;
+                                advanced = TRUE;
+                            }
+                            /* srcChars == 0：该层映像路径不可考（空串
+                             * 系统进程槽）——链断于此，不把空串层计入
+                             * chainLen（记到断点为止；advanced 保持
+                             * FALSE，下方统一断链出口） */
+                            break;
+                        }
+                    }
+                    if (!advanced) {
+                        break;   /* 父槽缺席/映像不可考：断链即终 */
+                    }
+                }
+                gProcessTable[slot].chainLen = depth;
             }
         }
         /* 槽满：静默放弃（见文件头注的取舍说明） */
@@ -256,6 +318,67 @@ KProcessLookup (
                 RtlCopyMemory(buf, gProcessTable[i].imagePath,
                               (srcChars + 1) * sizeof(WCHAR));
                 found = TRUE;
+            }
+            break;
+        }
+    }
+    KeReleaseSpinLock(&gProcessLock, irql);
+
+    return found;
+}
+
+/* ------------------------------------------------------------------ */
+/* 发起链查询（issue #27）：一次原子快照拷出 owner 映像 + 祖先链。      */
+/* 拷贝在锁内完成（与 KProcessLookup 同例——出锁后调用方独占快照，       */
+/* 表内槽位此后的复用/清零不影响已拷出的行）。                          */
+/* ------------------------------------------------------------------ */
+BOOLEAN
+KProcessLookupWithChain (
+    _In_ HANDLE processId,
+    _Out_writes_(bufChars) PWSTR buf,
+    _In_ ULONG bufChars,
+    _Out_writes_(RS_KCHAIN_MAX) WCHAR (*chain)[RS_PROCESS_MAX],
+    _Out_ ULONG *chainLen
+    )
+{
+    KIRQL   irql;
+    ULONG   i;
+    BOOLEAN found = FALSE;
+
+    if (chainLen == NULL) {
+        return FALSE;
+    }
+    *chainLen = 0;
+    if (buf == NULL || bufChars == 0) {
+        return FALSE;
+    }
+    buf[0] = L'\0';
+    if (chain != NULL) {
+        ((WCHAR (*)[RS_PROCESS_MAX])chain)[0][0] = L'\0';
+    }
+
+    KeAcquireSpinLock(&gProcessLock, &irql);
+    for (i = 0; i < KPROCESS_MAX_ENTRIES; i++) {
+        if (gProcessTable[i].pid == processId) {
+            ULONG srcChars = 0;
+
+            while (srcChars < RS_PROCESS_MAX &&
+                   gProcessTable[i].imagePath[srcChars] != L'\0') {
+                srcChars++;
+            }
+            if (srcChars > 0 && srcChars + 1 <= bufChars) {
+                RtlCopyMemory(buf, gProcessTable[i].imagePath,
+                              (srcChars + 1) * sizeof(WCHAR));
+                found = TRUE;
+
+                /* 链快照随命中一并拷出：调用方给 chain 缓冲才拷，
+                 * NULL 则只回 chainLen（上层可按长度决策再分配） */
+                *chainLen = gProcessTable[i].chainLen;
+                if (chain != NULL && gProcessTable[i].chainLen > 0) {
+                    RtlCopyMemory(chain, gProcessTable[i].chain,
+                                  gProcessTable[i].chainLen *
+                                  RS_PROCESS_MAX * sizeof(WCHAR));
+                }
             }
             break;
         }
