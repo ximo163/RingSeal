@@ -130,8 +130,14 @@ BOOLEAN RsIsSystemBypass(_In_ PCWSTR imagePath);
 
 /* ------------------------------------------------------------------ */
 /* 自家 GUID（六层六对：流建立 v4/v6、stream v4/v6、datagram v4/v6 的    */
-/* callout 键 + 过滤器键；另加子层键）。不可加 const（FWPS_CALLOUT1.    */
-/* calloutKey 是 GUID* 非 const——与 NetOps.c 同例）。                   */
+/* callout 键 + 过滤器键；另加子层键）。自家键按可写全局铺（与 NetOps.c  */
+/* 同例——WFP 管理面键参风格统一走可写 GUID*，Fwpm*DeleteByKey0 系的      */
+/* const GUID* 形参可写指针喂它永远合法，反向才非法）。                   */
+/*   与自家键不同，FWPM_LAYER_* 族是 initguid 落的 **const** 定义体       */
+/* （guiddef.h DEFINE_GUID 恒带 const）——取址喂可写 GUID* 形参在 C       */
+/* 模式是 C4090（/W4+/WX 即错误，attempt 1 实证烧点：本 TU 的层键         */
+/* 传递面 KTrafficRegisterCallout/KTrafficAddFilter 是 _In_ GUID*），    */
+/* 故层键一律经 KTrafficLayerKey 值拷贝过桥（见启停面头注）。             */
 /* ------------------------------------------------------------------ */
 static GUID RS_CALLOUT_FLOWEST_V4 =
     { 0x5F2E4A91, 0x3C6D, 0x4B7E, { 0x9A, 0x10, 0x7E, 0x51, 0xA1, 0xC2, 0xD3, 0x11 } };
@@ -749,6 +755,9 @@ KTrafficFlowEstablishedClassify (
         KeReleaseSpinLock(&gFlowTableLock, irql);
     }
 
+    /* layerId 直取：fwpstypes.h 的 FWPS_INCOMING_VALUES0.layerId 即
+     * UINT16 运行时层标识，与 FwpsFlowAssociateContext0 第二参（UINT16）
+     * 同宽同域——无收窄无转换。 */
     status = FwpsFlowAssociateContext0(flowId, inFixedValues->layerId,
                                        calloutId, (UINT64)(ULONG_PTR)ctx);
     if (!NT_SUCCESS(status)) {
@@ -1125,16 +1134,30 @@ KTrafficReset (
 /* 启停面                                                               */
 /* ------------------------------------------------------------------ */
 
-/* callout 注册 + 添加的小工具（六层同构——层 GUID/键/回调三元组参数化） */
+/* callout 注册 + 添加的小工具（六层同构——层 GUID/键/回调三元组参数化）。
+ * 两形参类型选型成文（attempt 1 实证烧点，CI C4090 十六连）：
+ *   layerKey 取 const GUID*：层键在两帮手内的全部用途是**值拷贝**
+ *   （applicableLayer/layerKey 是值字段，赋值即拷贝）——形参 const 化
+ *   后 FWPM_LAYER_* 的 const 定义体（guiddef.h DEFINE_GUID 恒带 const）
+ *   取址直喂零违规；calloutKey/filterKey 保持可写 GUID*——它们同样只按
+ *   值拷贝使用，但取址面还包括 Fwpm*DeleteByKey0 系调用点（const GUID*
+ *   形参，两向相容），自家键按可写铺与 NetOps.c 同例统一。
+ *   displayName/displayDesc 取 PWSTR 非 const：FWPM_DISPLAY_DATA0 的
+ *   name/description 字段类型是 wchar_t*（非 const——fwptypes.h 原样，
+ *   MIDL 生成面不写 const 修饰），PCWSTR 赋值在 C 模式是 C4090；
+ *   调用方宽串字面量在 MSVC C 模式下的类型是 wchar_t[N]（MSVC 扩展——
+ *   C 模式字面量不进 const 存储，这是 NetOps.c 字面量直赋同字段零
+ *   警告的依据），衰变即 PWSTR 天然相容。引擎对 display 串的语义是
+ *   拷入对象头、不回头写——PWSTR 是类型形式非写权限授权。 */
 static NTSTATUS
 KTrafficRegisterCallout (
     _In_ PDEVICE_OBJECT deviceObject,
     _In_ GUID *calloutKey,
-    _In_ GUID *layerKey,
+    _In_ const GUID *layerKey,
     _In_ FWPS_CALLOUT_CLASSIFY_FN1 classifyFn,
     _In_ FWPS_CALLOUT_FLOW_DELETE_NOTIFY_FN0 flowDeleteFn,
-    _In_ PCWSTR displayName,
-    _In_ PCWSTR displayDesc,
+    _In_ PWSTR displayName,
+    _In_ PWSTR displayDesc,
     _Out_ UINT32 *calloutId,
     _Out_ BOOLEAN *registered,
     _Out_ BOOLEAN *added
@@ -1182,10 +1205,10 @@ KTrafficRegisterCallout (
 static NTSTATUS
 KTrafficAddFilter (
     _In_ GUID *filterKey,
-    _In_ GUID *layerKey,
+    _In_ const GUID *layerKey,
     _In_ GUID *calloutKey,
-    _In_ PCWSTR displayName,
-    _In_ PCWSTR displayDesc,
+    _In_ PWSTR displayName,
+    _In_ PWSTR displayDesc,
     _Out_ BOOLEAN *addedFlag
     )
 {
@@ -1332,6 +1355,12 @@ KTrafficStart (
 {
     NTSTATUS status;
     FWPM_SUBLAYER0 msublayer;
+    GUID layerFlowV4;
+    GUID layerFlowV6;
+    GUID layerStreamV4;
+    GUID layerStreamV6;
+    GUID layerDgramV4;
+    GUID layerDgramV6;
     ULONG    i;
 
     /* 槽位表清零 + 流表初始化（@relay 第 0 槽在首次 RELAY 流时自动
@@ -1363,9 +1392,18 @@ KTrafficStart (
     }
     gTrafEngineOpen = TRUE;
 
+    /* 层键值拷贝（KTrafficLayerKey 头注——const 定义体取址喂 GUID*
+     * 是 C4090 实证烧点；值拷贝过桥一次完成，下方各步一律用本地槽） */
+    KTrafficLayerKey(&FWPM_LAYER_ALE_FLOW_ESTABLISHED_V4, &layerFlowV4);
+    KTrafficLayerKey(&FWPM_LAYER_ALE_FLOW_ESTABLISHED_V6, &layerFlowV6);
+    KTrafficLayerKey(&FWPM_LAYER_STREAM_V4, &layerStreamV4);
+    KTrafficLayerKey(&FWPM_LAYER_STREAM_V6, &layerStreamV6);
+    KTrafficLayerKey(&FWPM_LAYER_DATAGRAM_DATA_V4, &layerDgramV4);
+    KTrafficLayerKey(&FWPM_LAYER_DATAGRAM_DATA_V6, &layerDgramV6);
+
     /* ---- 流建立 callout（v4/v6——唯一带 flowDeleteFn 的面） ---- */
     status = KTrafficRegisterCallout(deviceObject, &RS_CALLOUT_FLOWEST_V4,
-                                     &FWPM_LAYER_ALE_FLOW_ESTABLISHED_V4,
+                                     &layerFlowV4,
                                      KTrafficFlowEstablishedClassify,
                                      KTrafficFlowDelete,
                                      L"RingSeal Traffic Flow V4",
@@ -1376,7 +1414,7 @@ KTrafficStart (
         goto fail;
     }
     status = KTrafficRegisterCallout(deviceObject, &RS_CALLOUT_FLOWEST_V6,
-                                     &FWPM_LAYER_ALE_FLOW_ESTABLISHED_V6,
+                                     &layerFlowV6,
                                      KTrafficFlowEstablishedClassify,
                                      KTrafficFlowDelete,
                                      L"RingSeal Traffic Flow V6",
@@ -1389,7 +1427,7 @@ KTrafficStart (
 
     /* ---- stream callout（v4/v6——TCP 计数面） ---- */
     status = KTrafficRegisterCallout(deviceObject, &RS_CALLOUT_STREAM_V4,
-                                     &FWPM_LAYER_STREAM_V4,
+                                     &layerStreamV4,
                                      KTrafficStreamClassify, NULL,
                                      L"RingSeal Traffic Stream V4",
                                      L"RingSeal TCP byte counting (IPv4)",
@@ -1399,7 +1437,7 @@ KTrafficStart (
         goto fail;
     }
     status = KTrafficRegisterCallout(deviceObject, &RS_CALLOUT_STREAM_V6,
-                                     &FWPM_LAYER_STREAM_V6,
+                                     &layerStreamV6,
                                      KTrafficStreamClassify, NULL,
                                      L"RingSeal Traffic Stream V6",
                                      L"RingSeal TCP byte counting (IPv6)",
@@ -1411,7 +1449,7 @@ KTrafficStart (
 
     /* ---- datagram callout（v4/v6——UDP 计数面） ---- */
     status = KTrafficRegisterCallout(deviceObject, &RS_CALLOUT_DGRAM_V4,
-                                     &FWPM_LAYER_DATAGRAM_DATA_V4,
+                                     &layerDgramV4,
                                      KTrafficDatagramClassify, NULL,
                                      L"RingSeal Traffic Datagram V4",
                                      L"RingSeal UDP byte counting (IPv4)",
@@ -1421,7 +1459,7 @@ KTrafficStart (
         goto fail;
     }
     status = KTrafficRegisterCallout(deviceObject, &RS_CALLOUT_DGRAM_V6,
-                                     &FWPM_LAYER_DATAGRAM_DATA_V6,
+                                     &layerDgramV6,
                                      KTrafficDatagramClassify, NULL,
                                      L"RingSeal Traffic Datagram V6",
                                      L"RingSeal UDP byte counting (IPv6)",
@@ -1449,7 +1487,7 @@ KTrafficStart (
      * 的是「本过滤器内部的判定链」而非数据面——同一层上权重更低
      * 的过滤器仍会受判，终结语义在 WFP 仲裁序内闭合）。 ---- */
     status = KTrafficAddFilter(&RS_FILTER_FLOWEST_V4,
-                               &FWPM_LAYER_ALE_FLOW_ESTABLISHED_V4,
+                               &layerFlowV4,
                                &RS_CALLOUT_FLOWEST_V4,
                                L"RingSeal Traffic Flow Filter V4",
                                L"Route IPv4 flow establishment through RingSeal traffic accounting",
@@ -1458,7 +1496,7 @@ KTrafficStart (
         goto fail;
     }
     status = KTrafficAddFilter(&RS_FILTER_FLOWEST_V6,
-                               &FWPM_LAYER_ALE_FLOW_ESTABLISHED_V6,
+                               &layerFlowV6,
                                &RS_CALLOUT_FLOWEST_V6,
                                L"RingSeal Traffic Flow Filter V6",
                                L"Route IPv6 flow establishment through RingSeal traffic accounting",
@@ -1467,7 +1505,7 @@ KTrafficStart (
         goto fail;
     }
     status = KTrafficAddFilter(&RS_FILTER_STREAM_V4,
-                               &FWPM_LAYER_STREAM_V4,
+                               &layerStreamV4,
                                &RS_CALLOUT_STREAM_V4,
                                L"RingSeal Traffic Stream Filter V4",
                                L"Count IPv4 TCP stream bytes through RingSeal",
@@ -1476,7 +1514,7 @@ KTrafficStart (
         goto fail;
     }
     status = KTrafficAddFilter(&RS_FILTER_STREAM_V6,
-                               &FWPM_LAYER_STREAM_V6,
+                               &layerStreamV6,
                                &RS_CALLOUT_STREAM_V6,
                                L"RingSeal Traffic Stream Filter V6",
                                L"Count IPv6 TCP stream bytes through RingSeal",
@@ -1485,7 +1523,7 @@ KTrafficStart (
         goto fail;
     }
     status = KTrafficAddFilter(&RS_FILTER_DGRAM_V4,
-                               &FWPM_LAYER_DATAGRAM_DATA_V4,
+                               &layerDgramV4,
                                &RS_CALLOUT_DGRAM_V4,
                                L"RingSeal Traffic Datagram Filter V4",
                                L"Count IPv4 datagram bytes through RingSeal",
@@ -1494,7 +1532,7 @@ KTrafficStart (
         goto fail;
     }
     status = KTrafficAddFilter(&RS_FILTER_DGRAM_V6,
-                               &FWPM_LAYER_DATAGRAM_DATA_V6,
+                               &layerDgramV6,
                                &RS_CALLOUT_DGRAM_V6,
                                L"RingSeal Traffic Datagram Filter V6",
                                L"Count IPv6 datagram bytes through RingSeal",
