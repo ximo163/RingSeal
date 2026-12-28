@@ -79,9 +79,16 @@
  *   自己的依赖图进 KM 口味）：
  *     #include <ntddk.h>       （纯内核世界底座——msnmntr 同序）
  *     #include <ntstrsafe.h>   （RtlStringCch* 宽串函数）
- *     #include <fwpmk.h>       （管理面先行——msnmntr 序；
- *        FWPM_LAYER_* GUID 走 extern 声明，定义在 fwpmk.lib——
- *        INITGUID 不得开，开了本 TU 落第二份定义）
+ *     #include <initguid.h>    （GUID 定义切换位——插在 ntddk 后、
+ *        WFP 头前：ntddk 世界的 GUID 仍走 extern+ntoskrnl.lib 旧路
+ *        零变化，fwpmk.h 的 FWPM_LAYER_* 值条目则落本 TU 定义；
+ *        机制与证据链见下方 include 处块注）
+ *     #include <fwpmk.h>       （管理面先行——msnmntr 序；FWPM_LAYER_*
+ *        层 GUID 的 DEFINE_GUID 值条目就在本头，INITGUID 已开即落
+ *        DECLSPEC_SELECTANY 定义体——TU 自足、零库依赖。旧注
+ *        「定义在 fwpmk.lib、INITGUID 不得开」系失效前提：km 库
+ *        目录既无 fwpmk.lib 亦无 uuid.lib（两轮 CI LNK1181 实锤），
+ *        六版诊断改判 TU 自足，见 include 处块注）
  *     #include <fwpsk.h>       （callout/classify 面殿后——portmaster
  *        是 fwpsk 先/fwpmk 后的反序，两序皆有真实成功件，头自管
  *        依赖；本仓登记取 msnmntr 序）
@@ -98,6 +105,20 @@
  *   分支只吃 UCHAR/ULONG64/WCHAR——ntddk.h 全供），两态可安全直引。 */
 #include <ntddk.h>
 #include <ntstrsafe.h>
+/* GUID 数据面自足（六版诊断定案；依赖表全文见 RingSeal.vcxproj Link
+ * 注释）：FWPM_LAYER_ALE_AUTH_CONNECT_V4/V6 是 km/fwpmk.h 内带值的
+ * DEFINE_GUID 条目，无 INITGUID 时只落 extern 声明，而其定义体不在
+ * 本工程可达的任何库——runner WDK 的 km\x64 目录既无 fwpmk.lib 也无
+ * uuid.lib（两轮 CI 先后 LNK1181 cannot open input file 实锤）；MSDN
+ * 旧页写的「Library: fwpmk.lib」是文档惯性，现行 DDI 条目（FwpmEngine
+ * Open0/FwpmCalloutAdd0/FwpmFilterAdd0 三页）已改列 fwpkclnt.lib——
+ * 只供函数面，不供 GUID 数据面。initguid.h（WDK shared/ 内生）把
+ * guiddef.h 的 DEFINE_GUID 重展开为 DECLSPEC_SELECTANY 定义形：本 TU
+ * 自落定义，链接期 COMDAT 合并零 LNK2005 面，未引用条目由 /OPT:REF
+ * 裁除。闭合域逐头复核（fwpmk/fwpsk/fwpstypes/fwpmtypes/ndis 系/
+ * ws2def 系/netioapi）唯 ntddndis.h 另带 GUID_NDIS_NDK_* 两条一并落
+ * 定义——无名撞、selectany、未引用即裁。 */
+#include <initguid.h>
 #include <fwpmk.h>
 #pragma warning(push)
 #pragma warning(disable:4201)  /* fwpsk/ndis 自带无名 struct/union——msnmntr 样例同款局部关闭 */
