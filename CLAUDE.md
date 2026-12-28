@@ -51,6 +51,16 @@ GitHub CI（`.github/workflows/ci.yml`，验收权威）：
 改工程文件（vcxproj/Makefile）与改 C 源文件同权重：工程文件坏了，CI 就是编不过。
 `.github/` 受保护——CI 工作流的改动由人做，issue 里要求 agent 改 CI 是无效条款。
 
+**WDK 真头镜像（driver/ 任务的硬纪律）**：`/work/refs/wdk/` 落地了 ralish/win-headers
+钉住的 **10.0.26100** 树（与 CI runner 的 WDK 版本一致，只读、不进提交）：`km/`
+（fwpsk.h / fwpmk.h / ndis.h / fltKernel.h / ntddk.h …）与 `shared/`（fwpstypes.h /
+fwptypes.h / ntddndis.h …）。**任何 WDK 头世界的事实——结构成员名、宏守卫、
+原型签名、类型嵌套——先读真头核实，不要从 CI 日志尾巴反推**（实证教训：四轮
+CI 分别烧在 NDIS6 宏守卫、结构成员差一层、库文件不存在——全是真头里一读
+就有答案的事实）。注意两点：MSDN 各 API 页的「Library:」行对内核任务常指
+用户态宿主库，内核工程以官方样例的 vcxproj 链接表为准；该镜像只有头文件，
+没有 import 库（.lib）——链接面问题仍只能 CI 验证。
+
 ## 代码生成
 
 无。
