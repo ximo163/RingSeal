@@ -63,6 +63,54 @@ int rs_rules_parse_line(const char *line, RS_RULE *out);
  * 返回 0（已入表的不回滚），全量成功返回 1。 */
 int rs_rules_parse(RS_RULE_TABLE *table, const char *text);
 
+/* ------------------------------------------------------------------ */
+/* 网络目标词形判别（issue #39 域名粒度落地的 common 纯函数面）          */
+/*                                                                      */
+/* 内核联网匹配面只认字面 ip:port（IP-only 契约，RsProto.h RS_KERNEL_ASK */
+/* 注释成文）——用户/弹框递进来的域名形目标必须在服务侧解析展开成等价     */
+/* ip:port 规则后才入表。本组函数是「目标词是什么形」的唯一权威判别：    */
+/* 服务（SvcRules/SvcUiPipe）与主界面提示文案两端共用，tests/ 锁语义。   */
+/*                                                                      */
+/* 词面三形：                                                           */
+/*   IPv4 字面量  —— 四段点分十进制，每段 1–3 位、值 ≤255；可带           */
+/*     ":port" 尾（端口十进制 0–65535 至多 5 位）。                       */
+/*   IPv6 字面量  —— 含 ':' 且字符域只出十六进制 digit 与 ':'（可带       */
+/*     尾点分四段混写，混写段按 IPv4 段规则校验）；可带 ":port" 尾。      */
+/*     端口截取从末位冒号试、要求剥口后剩余串本身是合法 IPv6 字面量，     */
+/*     故裸串（无端口）与带口串各自成词：'::1' 是裸地址不是「: 配空口」。 */
+/*   域名        —— 非上述两形、且字符域只出 [A-Za-z0-9.-] 的可解析词：   */
+/*     标签 1–63 字符、不以 '-' 起止、至少含一个字母（全数字+点的词       */
+/*     已被 IPv4 面或病态面分走）；可带 ":port" 尾，带口时主机段尾点      */
+/*     （'example.com.:80'）病态——尾点是 FQDN 合法形但本仓词面不引        */
+/*     （v1 域名根写法不进词面，畸形方向收敛）。                         */
+/* 判别纯函数、零平台依赖：DNS 解析本身在服务侧（GetAddrInfoW）做，       */
+/* 本面只管「这个词需不需要解析、口在哪」。                              */
+/*                                                                      */
+/* out 可空；hostLen/port 只在返回 1（成词）时写。词面外的词            */
+/* （空串、空白、字符域外字符、段/口病态）一律返回 0——调用方按「畸形      */
+/* 目标」报错，不静默入表。                                             */
+/* ------------------------------------------------------------------ */
+
+/* 端口十进制截取结果：port 写入解析出的端口值（0–65535）。 */
+typedef struct RS_NETTARGET {
+    RS_U32 kind;    /* RS_NETTARGET_* 三形之一 */
+    RS_U32 hostLen; /* 主机段字符数（词内前缀长，不含 ":port" 尾） */
+    RS_U32 port;    /* 带口时的端口值；无口为 0（语义见下） */
+    RS_U32 hasPort; /* 1=词面带 ":port" 尾（port 有效）；0=裸主机 */
+} RS_NETTARGET;
+
+#define RS_NETTARGET_IPV4   1u
+#define RS_NETTARGET_IPV6   2u
+#define RS_NETTARGET_DOMAIN 3u
+
+/* 判别 s（NUL 终止窄串，ASCII 域——词面字符全在 ASCII）的目标词形。
+ * 成词返回 1 并按形填 out；畸形返回 0。 */
+int rs_nettarget_classify(const char *s, RS_NETTARGET *out);
+
+/* 宽串变体：逐字符零收缩到窄串再判（词面字符全在 ASCII 域——非 ASCII
+ * 字符直接判畸形）。cap 以内存语义防御，源超 RS_TARGET_MAX 判畸形。 */
+int rs_nettarget_classify_w(const RS_WCHAR *s, RS_NETTARGET *out);
+
 #ifdef __cplusplus
 } /* extern "C" */
 #endif

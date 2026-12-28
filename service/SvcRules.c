@@ -297,6 +297,107 @@ SvcRulesAddRule(RS_U32 action, RS_U32 kind,
     return 1;
 }
 
+/* ------------------------------------------------------------------ */
+/* net 目标解析展开（issue #39）：域名形目标经 SvcDnsResolveExpand 逐    */
+/* 地址落等价 ip:port 规则；IP 字面量形直落入表。                        */
+/*                                                                      */
+/* 词形判别走 common 的 rs_nettarget_classify（唯一权威）。返回语义：    */
+/*   1 = 至少一条规则落表；                                              */
+/*   0 = 病态/失败——调用方按此如实报错，不落静默空规则。                  */
+/* 多地址展开的中途失败（表满等）按已落部分留存 + 上行失败处理：          */
+/* 半展开状态好过「以为全控其实零控」——用户看到错误知道要重试，           */
+/* 而已落的规则本身是有效管控（语义收敛方向：宁可见部分+报错，            */
+/* 不可静默全丢）。                                                      */
+/* ------------------------------------------------------------------ */
+
+/* 展开回调上下文：把解析出的每条 ip:port 串落进规则表 */
+/* 展开回调上下文：把解析出的每条 ip:port 串落进规则表 */
+typedef struct RS_DNS_LAND_CTX {
+    RS_U32       action;
+    const WCHAR *process;
+    RS_U32       flags;
+    int          landed;   /* 已落条数 */
+    int          failed;   /* 落表失败发生位 */
+} RS_DNS_LAND_CTX;
+
+static int
+SvcRulesLandOneTarget(const WCHAR *targetWide, void *ctxRaw)
+{
+    RS_DNS_LAND_CTX *ctx = (RS_DNS_LAND_CTX *)ctxRaw;
+
+    /* 展开面忠实递出（含 DNS 答案内的重复地址——重复规则同义互换、
+     * 匹配结果不变，去重是表管理语义不是解析语义，不在本面做） */
+    if (!SvcRulesAddRule(ctx->action, RS_KIND_NET, ctx->process,
+                         targetWide, ctx->flags, NULL)) {
+        ctx->failed = 1;
+        return 0; /* 中断展开（表满等）——已落部分留存，失败上行 */
+    }
+    ctx->landed++;
+    return 1;
+}
+
+int
+SvcRulesNetAddTarget(RS_U32 action, const WCHAR *process,
+                     const WCHAR *target, RS_U32 flags)
+{
+    RS_NETTARGET shape;
+    RS_WCHAR     hostWide[RS_TARGET_MAX];
+    size_t       i;
+
+    if (process == NULL || target == NULL) {
+        return 0;
+    }
+
+    /* 非精确形（prefix/wildcard）目标不走解析面：通配 "*" 与前缀串
+     * 都不是 DNS 词——直落入表（wildcard "*" 是 *ALL 决策的落地形，
+     * 契约内合法） */
+    if (flags != 0) {
+        return SvcRulesAddRule(action, RS_KIND_NET, process, target, flags, NULL);
+    }
+
+    if (!rs_nettarget_classify_w((const RS_WCHAR *)target, &shape)) {
+        /* 畸形目标（空口/超域/字符域外）：如实失败——不落静默空规则 */
+        SvcLogEvent("svc net target malformed, rule rejected");
+        return 0;
+    }
+
+    if (shape.kind == RS_NETTARGET_IPV4 || shape.kind == RS_NETTARGET_IPV6) {
+        /* IP 字面量形：内核目标串同族——直落入表，无需解析 */
+        return SvcRulesAddRule(action, RS_KIND_NET, process, target, flags, NULL);
+    }
+
+    /* 域名形：剥口取主机段，解析展开逐地址落规则 */
+    if (shape.hostLen == 0 || shape.hostLen >= RS_TARGET_MAX) {
+        return 0;
+    }
+    for (i = 0; i < shape.hostLen; i++) {
+        hostWide[i] = ((const RS_WCHAR *)target)[i];
+    }
+    hostWide[shape.hostLen] = 0;
+
+    {
+        RS_DNS_LAND_CTX ctx;
+
+        memset(&ctx, 0, sizeof(ctx));
+        ctx.action  = action;
+        ctx.process = process;
+        ctx.flags   = flags;
+
+        if (!SvcDnsResolveExpand((const WCHAR *)hostWide,
+                                 shape.port, (int)shape.hasPort,
+                                 SvcRulesLandOneTarget, &ctx)) {
+            /* 解析失败/零结果/中途落表失败：如实上行（已落部分留存——
+             * 见函数头注语义）；全程无静默空规则 */
+            SvcLogEvent("svc net domain resolution/expansion failed "
+                        "(landed=%d failed=%d)", ctx.landed, ctx.failed);
+            return 0;
+        }
+        SvcLogEvent("svc net domain expanded: %d address rule(s) landed",
+                    ctx.landed);
+        return ctx.landed > 0 ? 1 : 0;
+    }
+}
+
 int
 SvcRulesDeleteBySerial(RS_U64 serial)
 {
@@ -376,12 +477,20 @@ SvcRulesLandDecision(RS_U32 decision, RS_U32 kind,
     if (flags == RS_RULE_WILDCARD) {
         ruleTarget[0] = L'*';
         ruleTarget[1] = L'\0';
-    } else {
-        if (wcscpy_s(ruleTarget, RS_TARGET_MAX, target) != 0) {
-            return 0;
-        }
+        return SvcRulesAddRule(action, kind, process, ruleTarget, flags, NULL);
     }
 
+    if (wcscpy_s(ruleTarget, RS_TARGET_MAX, target) != 0) {
+        return 0;
+    }
+
+    /* net 类 *TARGET 决策落地走解析展开面（issue #39）：弹框递进来的
+     * 目标串是内核拼的 ip:port 字面量（词形面判 IPV4/IPV6），直落入表；
+     * 域名形在弹框路径理论不可达（内核不产域名串——本函数的域名支是
+     * 防御性覆盖，与 UI 管道入表面共用同一展开语义） */
+    if (kind == RS_KIND_NET) {
+        return SvcRulesNetAddTarget(action, process, ruleTarget, flags);
+    }
     return SvcRulesAddRule(action, kind, process, ruleTarget, flags, NULL);
 }
 
