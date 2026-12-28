@@ -3,9 +3,9 @@
  *
  * 基线要求（所有者裁定）：
  *   - **禁默认 ProggyClean 点阵**——运行时加载系统无衬线字体：
- *     Segoe UI 主字体 + Microsoft YaHei UI 以 MergeMode 合并
- *     （v1.93.1 首源优先语义下拉丁/数字出 Segoe、CJK 出雅黑，
- *     互不覆盖；Segoe 缺席时雅黑升为单主字体），glyph ranges 含
+ *     雅黑（msyh）首位、Segoe UI 作纯英文系统降级位
+ *     （2026-12-25 裁定：v1.93.1 首源优先语义下雅黑首则 ASCII
+ *     同走雅黑、整体字形统一），glyph ranges 含
  *     中文常用集（GetGlyphRangesChineseSimplifiedCommon 起）；
  *   - imgui_freetype 抗锯齿必开（IMGUI_ENABLE_FREETYPE 已在 vendored
  *     imconfig.h 打开）；
