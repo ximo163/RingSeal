@@ -1,13 +1,24 @@
 /*
- * KProcess.c — 进程映像路径表 + 系统旁路名单。
+ * KProcess.c — 进程映像路径表 + 系统旁路名单 + 发起链（issue #27）。
  *
  * PsSetCreateProcessNotifyRoutineEx 回调在进程创建时抄录映像全路径
  * （回调的 Info->ImageFileName），退出时摘除。表 + KSPIN_LOCK；
  * 查询接口把路径拷进调用方缓冲（拷贝在锁内完成，出锁后调用方独占）。
  *
+ * 发起链（issue #27）：创建回调同时抄录 Info->ParentProcessId，沿
+ * 父 PID 在表内上溯祖先映像链，最多 RS_KCHAIN_MAX（4）层，更深截断
+ * （不因截断失败）；父槽缺席/PID 复用导致的断链按「记到断点为止」
+ * 成文——链是创建时刻的快照（拷贝不是引用），先祖此后退出不影响
+ * 已抄录行。PID 复用可能造成假环（A 的父记成 B、B 的父记成 A），
+ * 环在层数帽下必然终止，垃圾层级按病态输入接受。链面只做规则匹配
+ * 与显示标注（后续阻断面消费），不参与归账——流量行按属主映像一
+ * 映像一行（诚实原则，不折叠）。
+ *
  * 容量取舍：固定槽位（非分页一次预分配，不随负载增长）；槽满时创建
  * 回调静默放弃抄录——该进程此后的访问按「映像路径未知」走空串匹配，
- * 无规则命中则问服务，安全方向收敛（宁问不漏）。
+ * 无规则命中则问服务，安全方向收敛（宁问不漏）。内存面诚实账：
+ * 每槽映像 1KB + 链 4KB，256 槽约 1.32MB 静态非分页——发起链是
+ * issue #27 明令的槽位，代价成文（无动态面，最坏即此数）。
  *
  * 全部内存非分页、无 PAGE 段例程：创建/退出回调与查询都在任意 IRQL
  * 可达的路径上，自旋锁同步。
@@ -19,7 +30,12 @@
 
 typedef struct KPROCESS_ENTRY {
     HANDLE  pid;                              /* NULL = 空槽 */
+    HANDLE  parentPid;                        /* 创建时的父 PID（0=未知） */
     WCHAR   imagePath[RS_PROCESS_MAX];        /* NUL 终止的全路径 */
+    WCHAR   chain[RS_KCHAIN_MAX][RS_PROCESS_MAX]; /* 发起链快照：
+                                  * chain[0]=父、chain[1]=祖父…；未考
+                                  * 层清零（链断在可考处） */
+    ULONG   chainLen;                         /* 实考层数 ≤ RS_KCHAIN_MAX */
 } KPROCESS_ENTRY;
 
 static KPROCESS_ENTRY gProcessTable[KPROCESS_MAX_ENTRIES];
