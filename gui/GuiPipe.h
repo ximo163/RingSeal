@@ -92,6 +92,43 @@ namespace GuiPipe
         std::string error;
     };
 
+    /* 剪贴板访问记录行（issue #40，CLIP_LOG 词条）：time 为 Unix epoch
+     * 秒（与 LOG 同口径，服务侧墙钟化）；isCtrlV 区分两类行——
+     * false=writer（写入者，process/pid 为写入进程）、true=ctrlv
+     * （用户按键放行粘贴，process/pid 为粘贴目标进程）。 */
+    struct ClipLogRow
+    {
+        RS_U64      time = 0;
+        bool        isCtrlV = false;
+        RS_U32      pid = 0;
+        std::string process;      /* UTF-8；不可考为空串 */
+    };
+
+    struct ClipLogResult
+    {
+        bool ok = false;
+        std::vector<ClipLogRow> rows;
+        std::string error;
+    };
+
+    /* 内建剪贴板槽位行（issue #40，CLIP_VIEW 词条）：idx 为环内序位
+     * （0 最老）；time 为入环时刻（Unix epoch 秒）；writer 为写入者
+     * 映像（UTF-8，不可考为空串）。文本本体不上桌（契约）。 */
+    struct ClipViewRow
+    {
+        RS_U32      idx = 0;
+        RS_U64      time = 0;
+        RS_U32      pid = 0;
+        std::string writer;
+    };
+
+    struct ClipViewResult
+    {
+        bool ok = false;
+        std::vector<ClipViewRow> rows;
+        std::string error;
+    };
+
     /* ---- 异步请求面（issue #36：UI 线程零管道 I/O）--------------------
      * 用法三段式：Submit 入队（立即返回）→ 后续帧 PollReady 探完成 →
      * Take 取走结果（拷贝出槽 + 还槽，无需显式释放）。
@@ -133,12 +170,19 @@ namespace GuiPipe
     PendingResult SubmitSetClip(bool on);
     PendingResult SubmitQueryClip();
 
+    /* 剪贴板查看面（issue #40）：访问记录（count 钳到 256，契约上限）
+     * 与内建剪贴板槽位。 */
+    PendingResult SubmitFetchClipLog(unsigned count);
+    PendingResult SubmitFetchClipView();
+
     /* 结果取回：PollReady 为真后调用，按提交的词取对应型（错型取回的
      * 是空结构——调用方按自己提交的字典序配对，实现侧不做型别记账）。 */
-    StatusResult TakeStatus(PendingResult p);
-    RulesResult  TakeRules(PendingResult p);
-    LogsResult   TakeLogs(PendingResult p);
-    SimpleResult TakeSimple(PendingResult p);
+    StatusResult   TakeStatus(PendingResult p);
+    RulesResult    TakeRules(PendingResult p);
+    LogsResult     TakeLogs(PendingResult p);
+    SimpleResult   TakeSimple(PendingResult p);
+    ClipLogResult  TakeClipLog(PendingResult p);
+    ClipViewResult TakeClipView(PendingResult p);
 
     /* 连接势：上次请求的连接健康（STATUS 心跳刷新）。仅作指示灯参考——
      * 真连接状态以最近一次请求结果为准。 */
@@ -177,4 +221,19 @@ namespace GuiLogs
 
     /* 状态失效：下次 RenderPage 强制重拉。 */
     void Invalidate();
+}
+
+/* ------------------------------------------------------------------ */
+/* GuiClip — 剪贴板查看面双子窗（issue #40，GuiMain 底栏入口触发）         */
+/* ------------------------------------------------------------------ */
+
+namespace GuiClip
+{
+    /* 每帧渲染双子窗（在各自 show 位为真时）：showLog 对应访问记录
+     * （CLIP_LOG），showView 对应内建剪贴板槽位（CLIP_VIEW）。bool*
+     * 直传 ImGui p_open——点 X 关窗当帧写回 false。 */
+    void RenderWindows(bool* showLog, bool* showView);
+
+    /* 快照失效（服务重连后——上线沿调用）：两窗下次渲染重拉。 */
+    void InvalidateWindows();
 }

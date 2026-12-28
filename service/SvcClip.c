@@ -64,6 +64,12 @@
 #define RS_CLIP_RELEASE_MS   2000u
 /* 内建剪贴板环形容量（条）：文本各留最近一条 */
 #define RS_CLIP_RING_CAP     8u
+/* 剪贴板访问记录事件环容量（issue #40 容量取舍登记）：64 条。
+ * 写入者与 Ctrl+V 两类事件的节奏都是人驱动的拷贝粘贴（秒级到分钟级
+ * 一拍）——64 条覆盖最近几十次操作，对「哪些软件在偷摸访问剪贴板」
+ * 的查看语义足够；服务事件不进内核环的取舍保持（#5 登记），本环是
+ * CLIP_LOG 词条的独立数据源。满覆最老（与内核环同取舍：宁丢老不拦新）。 */
+#define RS_CLIP_LOGRING_CAP  64u
 /* 遮蔽标记的提示文本（外部软件读到的内容——如实告知剪贴板被接管） */
 #define RS_CLIP_MARKER_HINT  "RingSeal clipboard protected"
 
@@ -89,16 +95,42 @@ static RS_WCHAR         gEvtText[RS_CLIP_TEXT_MAX + 1u];
 static RS_U32           gEvtTargetPid = 0;
 static RS_WCHAR         gEvtTargetImage[RS_PROCESS_MAX];
 
-/* 内建剪贴板（看护线程独占读写——单写者无锁）：环形 N 条文本 */
+/* 内建剪贴板：环形 N 条文本。并发模型（issue #40 修订）——原「看护
+ * 线程独占读写单写者无锁」在有拉取读者（CLIP_VIEW，UI 管道连接线程）
+ * 后不再成立：两环（内建库 + 访问记录）统一由 gClipRingLock 保护。
+ * 锁内全是定长拷贝（入环一行 ~5KB、拉取至多 8 行），两端持窗都是
+ * 微秒级——看护节拍的遮蔽兜底不受押（节拍预算是 500ms 量级，锁
+ * 等待比它小五个数量级）。gRingHasData 维持原子面（status 用）。 */
 typedef struct RS_CLIP_ENTRY {
     RS_U32   pid;                     /* 写入者 pid（0 不可考） */
     RS_WCHAR writer[RS_PROCESS_MAX];  /* 写入者映像 */
     RS_WCHAR text[RS_CLIP_TEXT_MAX + 1u]; /* 文本本体 */
+    RS_U64   timeEpochSec;            /* 入环时刻（Unix epoch 秒——CLIP_VIEW
+                                       * 词条的上桌字段，入环即冻结） */
 } RS_CLIP_ENTRY;
 static RS_CLIP_ENTRY  gRing[RS_CLIP_RING_CAP];
 static unsigned       gRingHead  = 0;
 static unsigned       gRingCount = 0;
 static volatile LONG  gRingHasData = 0; /* status 面共享：内建库非空 */
+
+/* 剪贴板访问记录事件环（issue #40）：CLIP_LOG 词条的数据源——与内核
+ * 日志环（SvcLog）分立，不动「svc 事件不进内核环」既有语义（#5 登记
+ * 取舍保持）。两类行：
+ *   writer — 剪贴板写入者（SvcClip.c 的 change writer 日志同事件）；
+ *   ctrlv  — 用户按键 Ctrl+V 的放行粘贴（process/pid 为粘贴目标进程）。
+ * 看护线程入环、UI 管道连接线程持锁快照——满覆最老。 */
+typedef struct RS_CLIP_EVT {
+    RS_U64   timeEpochSec;            /* 事件时刻（Unix epoch 秒） */
+    RS_U32   pid;                     /* writer=写入者 pid；ctrlv=目标 pid */
+    RS_U32   isCtrlV;                 /* 0=writer 1=ctrlv */
+    RS_WCHAR process[RS_PROCESS_MAX]; /* 映像全路径（不可考清零串） */
+} RS_CLIP_EVT;
+static RS_CLIP_EVT      gEvtRing[RS_CLIP_LOGRING_CAP];
+static unsigned         gEvtRingHead  = 0;
+static unsigned         gEvtRingCount = 0;
+/* 两环统一的互斥锁（内建库 + 访问记录——锁内纯拷贝，见上注） */
+static CRITICAL_SECTION gClipRingLock;
+static int              gClipRingLockInit = 0;
 
 /* 遮蔽标记格式（运行时注册；0=未注册/注册失败） */
 static UINT gMarkerFmt = 0;
@@ -341,7 +373,26 @@ SvcClipRingPush(RS_U32 pid, const RS_WCHAR *writer, const RS_WCHAR *text)
 {
     RS_CLIP_ENTRY *e;
     unsigned       idx;
+    FILETIME       ft;
+    ULONGLONG      ft100ns;
 
+    /* 入环时刻墙钟化（Unix epoch 秒）：FileTime UTC 100ns 减 1601→1970
+     * 偏移（11644473600 秒）再除 10^7——与 SvcLogInterruptToEpochSec
+     * 同一张墙钟面，CLIP_VIEW/CLIP_LOG 两端与 LOG 词条同口径上桌。
+     * 采样在锁外（时钟读取无副作用），拷贝写环在锁内。 */
+    RS_U64 epochSec = 0;
+
+    GetSystemTimeAsFileTime(&ft);
+    ft100ns = ((ULONGLONG)ft.dwHighDateTime << 32) | (ULONGLONG)ft.dwLowDateTime;
+    if (ft100ns >= (ULONGLONG)11644473600ull * 10000000ull) {
+        epochSec = (RS_U64)((ft100ns - (ULONGLONG)11644473600ull * 10000000ull)
+                            / 10000000ull);
+    }
+
+    if (!gClipRingLockInit) {
+        return; /* 防御：Start 未跑/已 Stop 时不入环（正常路径到不了） */
+    }
+    EnterCriticalSection(&gClipRingLock);
     if (gRingCount < RS_CLIP_RING_CAP) {
         idx = (gRingHead + gRingCount) % RS_CLIP_RING_CAP;
         gRingCount++;
@@ -353,7 +404,46 @@ SvcClipRingPush(RS_U32 pid, const RS_WCHAR *writer, const RS_WCHAR *text)
     e->pid = pid;
     SvcClipCopyWide(e->writer, RS_PROCESS_MAX, writer);
     SvcClipCopyWide(e->text, RS_CLIP_TEXT_MAX + 1u, text);
+    e->timeEpochSec = epochSec;
+    LeaveCriticalSection(&gClipRingLock);
     InterlockedExchange(&gRingHasData, 1);
+}
+
+/* 访问记录事件入环（看护线程入环、拉取侧持锁快照——两环同一把
+ * gClipRingLock，锁内纯拷贝微秒级，无格式化/分配）。 */
+static void
+SvcClipEvtRingPush(RS_U32 pid, const RS_WCHAR *process, int isCtrlV)
+{
+    RS_CLIP_EVT *e;
+    unsigned     idx;
+    FILETIME     ft;
+    ULONGLONG    ft100ns;
+    RS_U64       epochSec = 0;
+
+    GetSystemTimeAsFileTime(&ft);
+    ft100ns = ((ULONGLONG)ft.dwHighDateTime << 32) | (ULONGLONG)ft.dwLowDateTime;
+    if (ft100ns >= (ULONGLONG)11644473600ull * 10000000ull) {
+        epochSec = (RS_U64)((ft100ns - (ULONGLONG)11644473600ull * 10000000ull)
+                            / 10000000ull);
+    }
+
+    if (!gClipRingLockInit) {
+        return; /* 防御：Start 未跑/已 Stop 时不入环（正常路径到不了） */
+    }
+    EnterCriticalSection(&gClipRingLock);
+    if (gEvtRingCount < RS_CLIP_LOGRING_CAP) {
+        idx = (gEvtRingHead + gEvtRingCount) % RS_CLIP_LOGRING_CAP;
+        gEvtRingCount++;
+    } else {
+        idx = gEvtRingHead;
+        gEvtRingHead = (gEvtRingHead + 1) % RS_CLIP_LOGRING_CAP;
+    }
+    e = &gEvtRing[idx];
+    e->pid          = pid;
+    e->isCtrlV      = isCtrlV ? 1u : 0u;
+    e->timeEpochSec = epochSec;
+    SvcClipCopyWide(e->process, RS_PROCESS_MAX, process);
+    LeaveCriticalSection(&gClipRingLock);
 }
 
 /* ------------------------------------------------------------------ */
@@ -438,6 +528,9 @@ SvcClipWatchMain(LPVOID param)
                         (unsigned long)writerPid,
                         writerUtf8[0] != '\0' ? writerUtf8 : "(unknown)",
                         text[0] != 0 ? "" : " (no text body)");
+            /* 访问记录事件环（issue #40，CLIP_LOG 的 writer 类行）——
+             * 与文件日志同事件双落：文件是持久面，环是 UI 查看面 */
+            SvcClipEvtRingPush(writerPid, writerImage, 0);
             if (text[0] != 0) {
                 SvcClipRingPush(writerPid, writerImage, text);
             }
@@ -447,6 +540,10 @@ SvcClipWatchMain(LPVOID param)
             char targetUtf8[RS_PROCESS_MAX * 2];
 
             SvcClipWideToUtf8(targetUtf8, sizeof(targetUtf8), targetImage);
+            /* 访问记录事件环（issue #40，CLIP_LOG 的 ctrlv 类行）——
+             * 用户按键事实本身即记录对象（#8 原句「用户按键了」），
+             * 不随遮蔽态/放行成败分喇叭：按键即记一笔 */
+            SvcClipEvtRingPush(targetPid, targetImage, 1);
             if (on && state == 1) {
                 /* 遮蔽态 + 接管开 → 开放行窗（issue 核心路径） */
                 if (SvcClipWriteRelease()) {
@@ -582,10 +679,14 @@ SvcClipStart(void)
     gClipExit = 0;
     gRingHead = 0;
     gRingCount = 0;
+    gEvtRingHead = 0;
+    gEvtRingCount = 0;
     InterlockedExchange(&gRingHasData, 0);
     InterlockedExchange(&gEvtChange, 0);
     InterlockedExchange(&gEvtCtrlV, 0);
     InitializeCriticalSection(&gEvtLock);
+    InitializeCriticalSection(&gClipRingLock);
+    gClipRingLockInit = 1;
 
     /* 注册私有格式（同名返回同值——popup 侧 PopHook 注册的同名格式
      * 与本侧同值，回环抑制判据成立的前提） */
@@ -604,7 +705,9 @@ SvcClipStart(void)
     gClipThread = CreateThread(NULL, 0, SvcClipWatchMain, NULL, 0, NULL);
     if (gClipThread == NULL) {
         gClipInit = 0;
+        gClipRingLockInit = 0;
         DeleteCriticalSection(&gEvtLock);
+        DeleteCriticalSection(&gClipRingLock);
         return 0;
     }
 
@@ -627,7 +730,9 @@ SvcClipStop(void)
         gClipThread = NULL;
     }
     gClipInit = 0;
+    gClipRingLockInit = 0;
     DeleteCriticalSection(&gEvtLock);
+    DeleteCriticalSection(&gClipRingLock);
     SvcLogEvent("svc clip module stopped");
 }
 
@@ -680,4 +785,64 @@ SvcClipReportEvent(const RS_POP_MESSAGE *frame)
     }
     /* 其余 eventKind：契约外/未来值——忽略（前向兼容方向，与弹框侧
      * 未知帧忽略同取舍） */
+}
+
+/* ------------------------------------------------------------------ */
+/* UI 管道拉取面（issue #40，CLIP_LOG / CLIP_VIEW 词条服务端的数据端）      */
+/* ------------------------------------------------------------------ */
+
+/* 访问记录快照：最近 maxCount 条按时间升序抄进 out（time/type/pid/
+ * process 均已冻结为快照字段——环存续期间条目不再变动，满覆淘汰的
+ * 老条目自然缺席）。调用方是 UI 管道连接线程；入环写者是看护线程，
+ * 拷贝窗持 gClipRingLock 互斥（锁内纯拷贝，微秒级）。返回条数。 */
+RS_U32
+SvcClipLogPull(RS_CLIP_LOG_ROW *out, RS_U32 maxCount)
+{
+    RS_U32 i;
+    RS_U32 n = 0;
+
+    if (out == NULL || maxCount == 0 || !gClipRingLockInit) {
+        return 0;
+    }
+
+    EnterCriticalSection(&gClipRingLock);
+    for (i = 0; i < gEvtRingCount && n < maxCount; i++) {
+        unsigned idx = (gEvtRingHead + i) % RS_CLIP_LOGRING_CAP;
+
+        out[n].timeEpochSec = gEvtRing[idx].timeEpochSec;
+        out[n].pid          = gEvtRing[idx].pid;
+        out[n].isCtrlV      = gEvtRing[idx].isCtrlV;
+        SvcClipCopyWide(out[n].process, RS_PROCESS_MAX, gEvtRing[idx].process);
+        n++;
+    }
+    LeaveCriticalSection(&gClipRingLock);
+    return n;
+}
+
+/* 内建剪贴板槽位快照：环内现存条目按序位（0 最老）抄进 out。
+ * 与入环写者（看护线程）同一把 gClipRingLock 互斥——拷贝窗微秒级，
+ * 看护节拍的遮蔽兜底不受押（锁内无等待型操作，节拍预算比锁持窗
+ * 大五个数量级）。文本本体不上桌（契约：内容不出服务进程边界）。 */
+RS_U32
+SvcClipViewPull(RS_CLIP_VIEW_ROW *out, RS_U32 maxCount)
+{
+    RS_U32 i;
+    RS_U32 n = 0;
+
+    if (out == NULL || maxCount == 0 || !gClipRingLockInit) {
+        return 0;
+    }
+
+    EnterCriticalSection(&gClipRingLock);
+    for (i = 0; i < gRingCount && n < maxCount; i++) {
+        unsigned idx = (gRingHead + i) % RS_CLIP_RING_CAP;
+
+        out[n].idx          = i;
+        out[n].timeEpochSec = gRing[idx].timeEpochSec;
+        out[n].pid          = gRing[idx].pid;
+        SvcClipCopyWide(out[n].writer, RS_PROCESS_MAX, gRing[idx].writer);
+        n++;
+    }
+    LeaveCriticalSection(&gClipRingLock);
+    return n;
 }

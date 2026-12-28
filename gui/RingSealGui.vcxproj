@@ -89,6 +89,7 @@
     <ClCompile Include="GuiPipe.cpp" />
     <ClCompile Include="GuiRules.cpp" />
     <ClCompile Include="GuiLogs.cpp" />
+    <ClCompile Include="GuiClip.cpp" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="GuiPipe.h" />

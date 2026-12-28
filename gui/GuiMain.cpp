@@ -20,9 +20,10 @@
  * （用户可能就是用主界面来看「服务没跑」这件事的）。
  *
  * 「每个可见控件都有真实动作；未实现面显示『未实现』」（验收基线）：
- * 本窗内全部控件都有真动作；底栏如实的两处未实现注记——「内建剪贴板
- * 查看」与「剪贴板访问记录」（服务单 #6 的能力面在服务端已成，UI 管
- * 道契约尚无对应词条）按未实现样式呈现，不放假开关。
+ * 本窗内全部控件都有真动作。底栏剪贴板查看两入口（issue #40 实装——
+ * 原两处「〔未实现〕」注记已换真入口）：「内建剪贴板」弹槽位子窗
+ * （CLIP_VIEW 词条）、「访问记录」弹剪贴板事件子窗（CLIP_LOG 词条，
+ * 写入者与 Ctrl+V 两类行）；无数据如实空态，不放假控件。
  */
 
 #include <windows.h>
@@ -87,6 +88,10 @@ namespace
         GuiPipe::PendingResult clipSetPend;   /* 在飞的开关 SetClip 请求 */
         bool                 clipSetInFlight = false;
         bool                 showAbout = false;
+        bool                 showClipLog = false;   /* 访问记录子窗（issue #40） */
+        bool                 showClipView = false;  /* 内建剪贴板子窗（issue #40） */
+        float    clipLogBtnAnim = 0.0f;             /* 底栏两入口的悬停过渡 */
+        float    clipViewBtnAnim = 0.0f;
 
         float    windowFade = 0.0f;   /* 整窗起跑淡入 */
     };
@@ -282,7 +287,7 @@ namespace
         ImGui::SetCursorScreenPos(ImVec2(barMin.x, barMin.y + barH + RsTheme::Metrics::ItemSpacingY));
     }
 
-    /* ---- 底栏渲染：剪贴板接管开关 + 状态 + 未实现注记 + 关于 ---- */
+    /* ---- 底栏渲染：剪贴板接管开关 + 状态 + 查看两入口 + 关于 ---- */
     void RenderBottomBar(float width, float dt)
     {
         ImDrawList* dl = ImGui::GetWindowDrawList();
@@ -343,7 +348,7 @@ namespace
         if (disabled)
             ImGui::EndDisabled();
 
-        /* 状态文案与未实现注记 */
+        /* 状态文案与剪贴板查看入口 */
         ImVec2 textPos(inner.x + 52.0f, inner.y + 1.0f);
         ImGui::SetCursorScreenPos(textPos);
         if (unknown)
@@ -362,18 +367,56 @@ namespace
         }
         ImGui::SameLine(0.0f, 16.0f);
 
-        /* 未实现面（验收基线：未实现显示「未实现」状态样式，不放假开关）：
-         * 内建剪贴板查看与剪贴板访问记录——服务端能力面已在（#6），
-         * UI 管道契约无对应词条，UI 侧到不了。文本禁用色 + 「未实现」章。 */
-        ImGui::PushStyleColor(ImGuiCol_Text, RsTheme::Color::TextDisabled);
-        ImGui::TextUnformatted(ICON_FA_CLIPBOARD_LIST "  内建剪贴板查看〔未实现〕");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("服务端能力已在（剪贴板单 #6），UI 管道契约尚无查看词条——\n待契约立项后落地，不是假开关。");
-        ImGui::SameLine(0.0f, 12.0f);
-        ImGui::TextUnformatted(ICON_FA_CLOCK_ROTATE_LEFT "  剪贴板访问记录〔未实现〕");
-        if (ImGui::IsItemHovered())
-            ImGui::SetTooltip("同上：服务端在记，契约无词条，待立项。");
-        ImGui::PopStyleColor();
+        /* 剪贴板查看两入口（issue #40 实装——原「〔未实现〕」注记换真入口）：
+         * 点击弹对应子窗（CLIP_VIEW / CLIP_LOG 词条）。与关于入口同款
+         * 手法：InvisibleButton + 悬停过渡 + ImDrawList 自绘。 */
+        {
+            const struct {
+                const char* cap;
+                const char* tip;
+                bool*       show;
+                float*      anim;
+                const char* id;
+            } entries[2] = {
+                { ICON_FA_CLIPBOARD_LIST "  内建剪贴板", "查看内建剪贴板槽位（谁、何时写入——元信息）",
+                  &g_ui.showClipView, &g_ui.clipViewBtnAnim, "##clipviewbtn" },
+                { ICON_FA_CLOCK_ROTATE_LEFT "  访问记录", "查看剪贴板访问记录（写入者与 Ctrl+V 放行）",
+                  &g_ui.showClipLog, &g_ui.clipLogBtnAnim, "##cliplogbtn" },
+            };
+            for (int ei = 0; ei < 2; ++ei)
+            {
+                ImVec2 cur = ImGui::GetCursorScreenPos();
+                ImVec2 cts = ImGui::CalcTextSize(entries[ei].cap);
+                ImVec2 csz(cts.x + 16.0f, 26.0f);
+                /* 纵向对齐到底栏中线（与状态文案/开关同一水平线） */
+                ImGui::SetCursorScreenPos(ImVec2(cur.x, inner.y - 2.0f));
+                ImVec2 cpos = ImGui::GetCursorScreenPos();
+                ImGui::InvisibleButton(entries[ei].id, csz);
+                bool cclicked = ImGui::IsItemClicked();
+                bool chover   = ImGui::IsItemHovered();
+                if (chover)
+                    ImGui::SetTooltip("%s", entries[ei].tip);
+                *entries[ei].anim = RsDraw::Toward(*entries[ei].anim,
+                                                   chover ? 0.6f : 0.0f,
+                                                   RsTheme::Motion::HoverFade, dt);
+                if (*entries[ei].anim > 0.02f)
+                {
+                    ImVec4 f = RsTheme::Color::FrameBgHover;
+                    f.w *= *entries[ei].anim;
+                    dl->AddRectFilled(cpos, ImVec2(cpos.x + csz.x, cpos.y + csz.y),
+                                      ImGui::ColorConvertFloat4ToU32(f), RsTheme::Rounding::Frame);
+                }
+                /* 子窗开着时入口用 Accent 染色——状态可见（哪个窗在开） */
+                ImVec4 capCol = *entries[ei].show ? RsTheme::Color::Accent
+                                                  : RsTheme::Color::TextDim;
+                dl->AddText(ImVec2(cpos.x + (csz.x - cts.x) * 0.5f,
+                                   cpos.y + (csz.y - cts.y) * 0.5f),
+                            ImGui::ColorConvertFloat4ToU32(capCol), entries[ei].cap);
+                if (cclicked)
+                    *entries[ei].show = !*entries[ei].show;
+                ImGui::SameLine(0.0f, 4.0f);
+            }
+        }
 
         /* 关于入口右对齐 */
         const char* aboutCap = ICON_FA_CIRCLE_INFO "  关于";
@@ -429,11 +472,13 @@ namespace
 
             /* 上线沿（offline→online）：规则/日志页重拉——服务起跑后
              * 用户无需手动点刷新即见数据。下线沿不主动失效（数据留底，
-             * 行内错误区已告之离线；粗暴清空反而丢上下文）。 */
+             * 行内错误区已告之离线；粗暴清空反而丢上下文）。剪贴板查看
+             * 双子窗（issue #40）同理失效——开着的窗下一帧自动重拉。 */
             if (!wasUp && g_ui.status.ok)
             {
                 GuiRules::Invalidate();
                 GuiLogs::Invalidate();
+                GuiClip::InvalidateWindows();
             }
 
             /* 剪贴板状态捎带查（服务在线才查——离线查询只是徒增
@@ -571,6 +616,9 @@ namespace
 
         if (g_ui.showAbout)
             RenderAbout();
+
+        /* 剪贴板查看双子窗（issue #40）：各管各的 p_open，点 X 当帧关 */
+        GuiClip::RenderWindows(&g_ui.showClipLog, &g_ui.showClipView);
 
         ImGui::End();
         return true;
