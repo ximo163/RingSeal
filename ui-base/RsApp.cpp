@@ -165,6 +165,11 @@ RsApp::Desc RsApp::NormalizeDesc(const Desc& in)
     return d;
 }
 
+HWND RsApp::Hwnd()
+{
+    return g_app.hwnd;
+}
+
 int RsApp::Run(const Desc& desc_in)
 {
     Desc desc = NormalizeDesc(desc_in);
@@ -229,8 +234,12 @@ int RsApp::Run(const Desc& desc_in)
         return 5;
     }
 
-    ShowWindow(g_app.hwnd, SW_SHOWDEFAULT);
-    UpdateWindow(g_app.hwnd);
+    /* startHidden（popup 常驻形）：起跑不展示，显隐由业务侧自管 */
+    if (!desc.startHidden)
+    {
+        ShowWindow(g_app.hwnd, SW_SHOWDEFAULT);
+        UpdateWindow(g_app.hwnd);
+    }
 
     /* ---- ImGui ---- */
     IMGUI_CHECKVERSION();
@@ -255,12 +264,36 @@ int RsApp::Run(const Desc& desc_in)
         CleanupDeviceD3D();
         DestroyWindow(g_app.hwnd);
         UnregisterClassW(wc.lpszClassName, g_app.hinst);
+        g_app.hwnd = nullptr;
         return 6;
     }
 
-    ImGui_ImplWin32_Init(g_app.hwnd);
+    /* 后端 Init 返回值检查（issue #9 顺手锚）：Init 失败侧不可调对应
+     * Shutdown——imgui_win32/imgui_dx11 两旗标只在成功后置位，收尾段的
+     * 条件 Shutdown 依赖此不变式。 */
+    if (!ImGui_ImplWin32_Init(g_app.hwnd))
+    {
+        ImGui::DestroyContext();
+        g_app.imgui_ctx = false;
+        CleanupDeviceD3D();
+        DestroyWindow(g_app.hwnd);
+        UnregisterClassW(wc.lpszClassName, g_app.hinst);
+        g_app.hwnd = nullptr;
+        return 7;
+    }
     g_app.imgui_win32 = true;
-    ImGui_ImplDX11_Init(g_app.device, g_app.device_context);
+    if (!ImGui_ImplDX11_Init(g_app.device, g_app.device_context))
+    {
+        ImGui_ImplWin32_Shutdown();
+        g_app.imgui_win32 = false;
+        ImGui::DestroyContext();
+        g_app.imgui_ctx = false;
+        CleanupDeviceD3D();
+        DestroyWindow(g_app.hwnd);
+        UnregisterClassW(wc.lpszClassName, g_app.hinst);
+        g_app.hwnd = nullptr;
+        return 8;
+    }
     g_app.imgui_dx11 = true;
 
     /* ---- 主循环（帧率不限死：消息泵 + vsync 由 Present 负责节拍）---- */

@@ -31,6 +31,18 @@ base: main
 # 跑基础镜像即可，不为不需要的工具构建大镜像。
 agent_dockerfile: agent.Dockerfile
 
+# WDK 真头镜像（2026-12-28 接线，issue #4 四轮烧钱的根治）：CI runner 的 WDK
+# 是 10.0.26100.0，容器里没有 Windows 头——driver/ 任务的 agent 此前只能从 CI
+# 日志尾巴反推头世界的事实（NDIS6 宏守卫、结构成员名、fwpmk.lib 不存在），
+# 每个事实烧一轮 CI。ralish/win-headers 钉住 26100 树落地 /work/refs/wdk/
+# （只读、不进提交，km/ + shared/ 与 runner 同版本逐字对表）。克隆失败不挡
+# 任务（历史记一行）。顶层键——未写 reference_repos 的路由 yaml 照常继承。
+reference_repos:
+  - repo: ralish/win-headers
+    ref: 39f771cf8b678b4ea8eed21ded3895b9c2afbe57
+    name: wdk
+    paths: ["10.0.26100/km/", "10.0.26100/shared/"]
+
 # agent 不能改的路径。.orchestrator/、.claude/、.mcp.json 永远受保护，不用写。
 protected:
   - .github/            # 工作流（CI 编译门）的改动由人来做

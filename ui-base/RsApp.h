@@ -33,6 +33,9 @@ namespace RsApp
         bool           resizable;    /* false=固定尺寸（popup 用） */
         bool           center;       /* 居中到主屏 */
         bool           vsync = true; /* 默认开（issue 基线"vsync 默认开"的结构默认；显式置 false 被尊重）。帧率不限死指 CPU 侧不休眠节流 */
+        bool           startHidden = false; /* true=起跑不 ShowWindow（popup 常驻形：
+                                     无待决时窗口隐藏、消息泵照跑；显隐由业务侧
+                                     经 Hwnd() + ShowWindow 自管） */
         RenderFrameFn  render_frame; /* 每帧回调（必填） */
         void*          user_ptr;
         HICON          icon;         /* 可空 */
@@ -42,6 +45,12 @@ namespace RsApp
      * 返回进程退出码：0 正常；非 0 为初始化失败（窗口/设备/字体）。
      * 失败时已申请的资源在本函数内清理完毕，调用方无需兜底。 */
     int Run(const Desc& desc);
+
+    /* 壳窗口句柄：Run 进入主循环后非空，Run 未起跑/已返回时为 NULL。
+     * 业务侧用它做 Win32 层操作（popup 的 HWND_TOPMOST 置顶、
+     * ShowWindow 显隐——issue #9 原文「Win32 层 SetWindowPos，壳窗口
+     * 参数」）。 */
+    HWND Hwnd();
 
     /* 初始化参数归一化：填默认（width/height 0 时给默认窗口尺寸等）。 */
     Desc NormalizeDesc(const Desc& in);
