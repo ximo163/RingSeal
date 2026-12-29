@@ -20,12 +20,15 @@ stages:
     kind: agent
     model: cheap            # 符号名：要在 worker 的 AGENT_MODELS 里有映射
     prompt: prompts/docs.md
-    max_turns: 60
+    max_turns: 1000
+    timeout: 420m
     ci: true                # 文档的 PR 也从这里开出来
     attempts: 3
   - id: review-docs
     kind: review
     model: judge            # 审核尽量用和写作不同的模型
     prompt: prompts/review-docs.md
+    max_turns: 250
+    timeout: 60m
     max_rejects: 3
     on_reject: write-docs   # 驳回的理由回到写手

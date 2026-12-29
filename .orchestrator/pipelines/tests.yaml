@@ -26,7 +26,8 @@ stages:
     kind: agent
     model: strong                 # 符号名：要在 worker 的 AGENT_MODELS 里有映射
     prompt: prompts/characterize.md
-    max_turns: 80
+    max_turns: 1000
+    timeout: 420m
     allowed_paths:                # 只能新增测试和测试数据，改别的都算越界
       - "tests/"
     append_only:                  # 已有的测试不能改、不能删：不许靠改旧测试凑数
@@ -38,6 +39,8 @@ stages:
     kind: review
     model: judge                  # 审核尽量用和写测试不同的模型
     prompt: prompts/review-characterize.md
+    max_turns: 250
+    timeout: 60m
     max_rejects: 3
     on_reject: write-tests        # 驳回的理由回到写测试的重写
   - id: merge
