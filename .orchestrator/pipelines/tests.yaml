@@ -14,6 +14,10 @@ agent_dockerfile: agent.Dockerfile
 # 与 ci.yml 的 job id 一致。
 required_checks: [ubuntu-tests]
 
+# 显式写空（2026-12-29）：不写会从默认 pipeline.yaml 继承 preflight（编排器 #616），
+# 而它点名的 suite 本文件没有定义，校验拒绝、任务一启动就死。
+preflight: []
+
 suites:
   test: { cmd: "make -C tests", timeout: 5m }
 
