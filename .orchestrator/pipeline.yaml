@@ -83,14 +83,23 @@ stages:
     kind: agent
     model: strong                 # 符号名：要在 worker 的 AGENT_MODELS 里有映射
     prompt: prompts/implement.md  # 每个阶段的提示词，已按本仓裁剪
-    max_turns: 80
-    timeout: 45m
+    # 80 轮 / 45m 太小：#27 三次 implement 全部写到一半被截断（$15），#4/#5/#10
+    # 也撞过。只升不降，改动时本仓其它流水线一起改；turns 与 timeout 成对调。
+    max_turns: 1000
+    timeout: 420m
+    # 关掉「同一种失败连续两次就停」：编排器把绿的 ubuntu-tests 当成失败特征，
+    # 两次不同的编译错误也算同一种（#4/#5/#27 误停五次）。编排器
+    # orchestrator-agent#1062 修好并升级后删掉这行；在那之前由 attempts 兜底。
+    stall_after: 0
     verify: [blobs, tests]        # blobs 先（最便宜的拦截），便携核心紧跟
     ci: true                      # 开 PR 并等 required_checks（三个 job）
     attempts: 3
   - id: review
     kind: review
     model: judge                  # 审核尽量用和实现不同的模型
+    # 不写就是默认 40 轮：#4、#10 各有一轮审核用完 40 轮没给出结论。
+    max_turns: 250
+    timeout: 60m
     prompt: prompts/review.md     # 已按本仓裁剪：内核 C 的硬约束列为驳回条款
     max_rejects: 3
     on_reject: implement          # 驳回的理由回到 implement 重做

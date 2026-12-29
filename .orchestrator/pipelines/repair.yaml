@@ -59,8 +59,8 @@ stages:
     # 有 CI 的仓在上面 required_checks 里等它；容器里没有能本地跑 CI 工作流的
     # 东西，不烧 attempts 于复刻验证。
     ci: true                      # 只有 ci: true 的阶段会开 PR：merge 合的就是它开的
-    max_turns: 160
-    timeout: 60m
+    max_turns: 1000
+    timeout: 420m
     attempts: 3
     # 参照实现还带 escalate（失败后换更强的模型），但写的是它自己的符号名
     # strong2/judge2——新仓的 AGENT_MODELS 只映射 strong 和 judge，写上未映射的
@@ -70,7 +70,7 @@ stages:
     kind: review
     model: judge                  # 审核尽量用和实现不同的模型
     prompt: prompts/review-repair.md
-    max_turns: 120
+    max_turns: 250
     timeout: 60m
     max_rejects: 3
     on_reject: implement          # 驳回的理由回到 implement 重做
