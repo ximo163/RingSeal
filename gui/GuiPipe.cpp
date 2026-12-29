@@ -527,6 +527,63 @@ namespace
         r->ok = true;
     }
 
+    /* CLIP_LOG 应答（issue #40）：每行 time<TAB>type<TAB>process<TAB>pid。
+     * 病态行跳过——部分呈现优于整面报错（与 RULES/LOG 同取舍）。 */
+    void FillClipLogResult(const std::vector<std::string>& lines, GuiPipe::ClipLogResult* r)
+    {
+        if (HasErr(lines))
+        {
+            r->error = ErrReason(lines);
+            return;
+        }
+        for (size_t i = 0; i < lines.size(); ++i)
+        {
+            std::vector<std::string> f = SplitTabs(lines[i]);
+            if (f.size() < 4)
+                continue;
+            bool ok = true;
+            GuiPipe::ClipLogRow row;
+            row.time = ParseU64(f[0], &ok);
+            if (f[1] == "writer")
+                row.isCtrlV = false;
+            else if (f[1] == "ctrlv")
+                row.isCtrlV = true;
+            else
+                ok = false; /* 类型词病态——本行不可信 */
+            row.process = f[2];
+            row.pid = (RS_U32)ParseU64(f[3], &ok);
+            if (!ok)
+                continue;
+            r->rows.push_back(row);
+        }
+        r->ok = true;
+    }
+
+    /* CLIP_VIEW 应答（issue #40）：每行 idx<TAB>time<TAB>process。 */
+    void FillClipViewResult(const std::vector<std::string>& lines, GuiPipe::ClipViewResult* r)
+    {
+        if (HasErr(lines))
+        {
+            r->error = ErrReason(lines);
+            return;
+        }
+        for (size_t i = 0; i < lines.size(); ++i)
+        {
+            std::vector<std::string> f = SplitTabs(lines[i]);
+            if (f.size() < 3)
+                continue;
+            bool ok = true;
+            GuiPipe::ClipViewRow row;
+            row.idx  = (RS_U32)ParseU64(f[0], &ok);
+            row.time = ParseU64(f[1], &ok);
+            row.writer = f[2];
+            if (!ok)
+                continue;
+            r->rows.push_back(row);
+        }
+        r->ok = true;
+    }
+
     /* ================= 工作包与线程交接层 =================
      *
      * 交接模型（成文，issue #36）：**一词一专槽**——每个请求词型
@@ -556,6 +613,8 @@ namespace
         DeleteRule,
         SetClip,
         QueryClip,
+        ClipLog,          /* issue #40：剪贴板访问记录拉取 */
+        ClipView,         /* issue #40：内建剪贴板槽位拉取 */
         Count,            /* 槽数（枚举末位哨兵） */
     };
 
@@ -578,11 +637,13 @@ namespace
 
         /* ---- 输出（管道线程在 Pending 态写，UI 在 Ready 态读）----
          * 按词型备齐各型结果槽——结构带 std::vector/string，不做 union
-         * 复用（槽就 7 个，内存不敏感，手动生命周期管理是埋雷）。 */
-        GuiPipe::StatusResult status;
-        GuiPipe::RulesResult  rules;
-        GuiPipe::LogsResult   logs;
-        GuiPipe::SimpleResult simple;
+         * 复用（槽就几个，内存不敏感，手动生命周期管理是埋雷）。 */
+        GuiPipe::StatusResult   status;
+        GuiPipe::RulesResult    rules;
+        GuiPipe::LogsResult     logs;
+        GuiPipe::SimpleResult   simple;
+        GuiPipe::ClipLogResult  clipLog;
+        GuiPipe::ClipViewResult clipView;
     };
 
     constexpr int kSlotCount = (int)ReqKind::Count;
@@ -609,10 +670,12 @@ namespace
             /* 传输层失败：错误文进各型结果槽（按词型） */
             switch (item.kind)
             {
-            case ReqKind::Status:    item.status.error = error; break;
-            case ReqKind::Rules:     item.rules.error  = error; break;
-            case ReqKind::Logs:      item.logs.error   = error; break;
-            default:                 item.simple.error = error; break;
+            case ReqKind::Status:    item.status.error   = error; break;
+            case ReqKind::Rules:     item.rules.error    = error; break;
+            case ReqKind::Logs:      item.logs.error     = error; break;
+            case ReqKind::ClipLog:   item.clipLog.error  = error; break;
+            case ReqKind::ClipView:  item.clipView.error = error; break;
+            default:                 item.simple.error   = error; break;
             }
             return;
         }
@@ -653,6 +716,12 @@ namespace
                 item.simple.error = HasErr(lines) ? ErrReason(lines)
                                                   : "CLIP status 应答病态";
             }
+            break;
+        case ReqKind::ClipLog:
+            FillClipLogResult(lines, &item.clipLog);
+            break;
+        case ReqKind::ClipView:
+            FillClipViewResult(lines, &item.clipView);
             break;
         default:
             break;
@@ -754,10 +823,12 @@ namespace
         item.kind = kind;
         std::snprintf(item.request, sizeof(item.request), "%s", request);
         /* 清输出槽：上轮残留不串味（结构类型自带赋值清面） */
-        item.status = GuiPipe::StatusResult();
-        item.rules  = GuiPipe::RulesResult();
-        item.logs   = GuiPipe::LogsResult();
-        item.simple = GuiPipe::SimpleResult();
+        item.status   = GuiPipe::StatusResult();
+        item.rules    = GuiPipe::RulesResult();
+        item.logs     = GuiPipe::LogsResult();
+        item.simple   = GuiPipe::SimpleResult();
+        item.clipLog  = GuiPipe::ClipLogResult();
+        item.clipView = GuiPipe::ClipViewResult();
 
         /* release 置 Pending：输入字段先写后读由它保证 */
         item.state.store((int)SlotState::Pending, std::memory_order_release);
@@ -921,6 +992,22 @@ GuiPipe::PendingResult GuiPipe::SubmitQueryClip()
     return SubmitRequest((int)ReqKind::QueryClip, "CLIP\tstatus");
 }
 
+GuiPipe::PendingResult GuiPipe::SubmitFetchClipLog(unsigned count)
+{
+    if (count > 256u)
+        count = 256u; /* 契约上限（CLIP_LOG 与 LOG 同口径，RsProto.h 成文） */
+    if (count == 0u)
+        count = 50u;  /* 契约缺省 */
+    char req[40];
+    std::snprintf(req, sizeof(req), "CLIP_LOG\t%u", count);
+    return SubmitRequest((int)ReqKind::ClipLog, req);
+}
+
+GuiPipe::PendingResult GuiPipe::SubmitFetchClipView()
+{
+    return SubmitRequest((int)ReqKind::ClipView, "CLIP_VIEW");
+}
+
 /* ---- 结果取回面（UI 线程，Poll Ready 后调用）----
  * 每个 Take 的语义是「拷贝结果出槽 + 还槽（Ready→Empty）」——调用
  * 方无需再显式 ReleaseSlot；槽一空，同词型的下一发即可入队。 */
@@ -997,6 +1084,44 @@ GuiPipe::SimpleResult GuiPipe::TakeSimple(PendingResult p)
         return r;
     }
     SimpleResult r = gSlots[p.slot].simple;
+    ReleaseSlot(p);
+    return r;
+}
+
+GuiPipe::ClipLogResult GuiPipe::TakeClipLog(PendingResult p)
+{
+    if (p.slot == -2)
+    {
+        ClipLogResult r;
+        r.error = "管道线程未起跑（进程资源枯竭）";
+        return r;
+    }
+    if (p.slot < 0 || p.slot >= kSlotCount)
+    {
+        ClipLogResult r;
+        r.error = "请求未入队（同词型前发未取走）";
+        return r;
+    }
+    ClipLogResult r = gSlots[p.slot].clipLog;
+    ReleaseSlot(p);
+    return r;
+}
+
+GuiPipe::ClipViewResult GuiPipe::TakeClipView(PendingResult p)
+{
+    if (p.slot == -2)
+    {
+        ClipViewResult r;
+        r.error = "管道线程未起跑（进程资源枯竭）";
+        return r;
+    }
+    if (p.slot < 0 || p.slot >= kSlotCount)
+    {
+        ClipViewResult r;
+        r.error = "请求未入队（同词型前发未取走）";
+        return r;
+    }
+    ClipViewResult r = gSlots[p.slot].clipView;
     ReleaseSlot(p);
     return r;
 }

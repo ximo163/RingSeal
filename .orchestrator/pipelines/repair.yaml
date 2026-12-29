@@ -25,6 +25,10 @@ base: main              # TODO: 主分支不叫 main 就改成实际名字
 # 注释），这与「不在容器里复刻验证」的设计一致。
 required_checks: []
 
+# 显式写空（2026-12-29）：不写的顶层键会从默认 pipeline.yaml 继承（编排器 #616），
+# main 一红，本流水线自己就先死在开工前检查上——正是上面说的「不能死在同一道闸上」。
+preflight: []
+
 # 上限类调整（resources、行数/文件数）按所有者定规同仓各 yml 一起同步：
 # 起步 pipeline.yaml 不写 resources（用 worker 默认），这份也不写；哪天给
 # pipeline.yaml 写了，同一天把同样的值抄进这里和仓里的其它流水线。
@@ -39,6 +43,9 @@ stages:
     kind: agent
     model: strong                 # 符号名：要在 worker 的 AGENT_MODELS 里有映射
     prompt: prompts/repair.md
+    # 显式写空（2026-12-29）：不写会从默认 pipeline.yaml 同名 implement 段继承 verify
+    # （编排器 #616）。main 红时那些检查必红，本阶段的写面又修不动它们，只会白烧 attempts。
+    verify: []
     # 设计一：写面只开合同层 + 引用其数值的文档。
     # TODO: 按仓填这两条——openfl-farm 的合同层是 .github/（CI 工作流）+
     # handbook/（引用工作流数值的手册行）；这个仓的合同层是什么，照接入标准

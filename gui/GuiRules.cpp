@@ -346,7 +346,7 @@ namespace
         ImGui::TextUnformatted("目标");
         ImGui::SameLine(64.0f);
         ImGui::SetNextItemWidth(-1.0f);
-        ImGui::InputTextWithHint("##tgt", g_rs.addKindFile ? "文件/目录路径（prefix 时以 \\ 结尾）" : "ip:port 或域名",
+        ImGui::InputTextWithHint("##tgt", g_rs.addKindFile ? "文件/目录路径（prefix 时以 \\ 结尾）" : "ip:port、纯 ip 或域名（可带 :端口；域名由服务解析展开成等价 ip 规则）",
                                  g_rs.addTarget, sizeof(g_rs.addTarget));
 
         /* 标志复选（互斥在提交时校验，不在这里做联动 disable——错误

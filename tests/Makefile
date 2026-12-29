@@ -5,7 +5,7 @@ CC      ?= gcc
 # _POSIX_C_SOURCE：localtime_r 在严格 -std=c11 下默认不暴露（glibc 特性宏）。
 CFLAGS  := -std=c11 -D_POSIX_C_SOURCE=200809L -Wall -Wextra -Werror -I../common
 
-BINS    := test_match test_parse test_log test_proto test_traffic
+BINS    := test_match test_parse test_log test_proto test_traffic test_nettarget
 
 all: $(BINS)
 	./test_match
@@ -13,6 +13,7 @@ all: $(BINS)
 	./test_log
 	./test_proto
 	./test_traffic
+	./test_nettarget
 
 test_match: test_match.c ../common/RsRules.c ../common/RsRules.h ../common/RsProto.h
 	$(CC) $(CFLAGS) test_match.c ../common/RsRules.c -o $@
@@ -28,3 +29,6 @@ test_proto: test_proto.c ../common/RsProto.h
 
 test_traffic: test_traffic.c ../common/RsTraffic.c ../common/RsTraffic.h ../common/RsProto.h
 	$(CC) $(CFLAGS) test_traffic.c ../common/RsTraffic.c -o $@
+
+test_nettarget: test_nettarget.c ../common/RsRules.c ../common/RsRules.h ../common/RsProto.h
+	$(CC) $(CFLAGS) test_nettarget.c ../common/RsRules.c -o $@

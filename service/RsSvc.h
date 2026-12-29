@@ -157,6 +157,42 @@ int  SvcClipStatus(void);
  * 进事件槽，看护线程拍面消费。frame 契约见 RsProto.h CLIP_EVENT 段。 */
 void SvcClipReportEvent(const RS_POP_MESSAGE *frame);
 
+/* UI 管道拉取面（issue #40，CLIP_LOG / CLIP_VIEW 词条服务端）：
+ * 两份快照结构 + 两份拉取函数。行文本化（UTF-8 转换/TAB 拼接）在
+ * SvcUiPipe 侧——本面只出二进制字段，格式化在锁外。 */
+
+/* 访问记录行：time（Unix epoch 秒，服务侧墙钟化后与 LOG 词条同口径）+
+ * isCtrlV（0=writer 写入者 / 1=ctrlv 用户按键放行粘贴）+ pid +
+ * process（映像全路径，不可考清零串）。 */
+typedef struct RS_CLIP_LOG_ROW {
+    RS_U64   timeEpochSec;
+    RS_U32   pid;
+    RS_U32   isCtrlV;
+    RS_WCHAR process[RS_PROCESS_MAX];
+} RS_CLIP_LOG_ROW;
+
+/* 内建剪贴板槽位行：idx（环内序位，0 最老）+ time（入环时刻，Unix
+ * epoch 秒）+ pid + writer（写入者映像，不可考清零串）。文本本体
+ * 不上桌——契约明定内容不出服务进程边界。 */
+typedef struct RS_CLIP_VIEW_ROW {
+    RS_U32   idx;
+    RS_U64   timeEpochSec;
+    RS_U32   pid;
+    RS_WCHAR writer[RS_PROCESS_MAX];
+} RS_CLIP_VIEW_ROW;
+
+/* 内建剪贴板环容量上限（SvcClip.c 的 RS_CLIP_RING_CAP 同值——拉取侧
+ * 定容快照缓冲的成文口径；SvcClip.c 内有静态断言核对两值一致） */
+#define RS_CLIP_VIEW_MAX 8u
+
+/* 访问记录快照（CLIP_LOG 数据源）：环内现存条目按时间升序抄进 out，
+ * 返回条数（至多 maxCount）。环空/未初始化返回 0——如实空态。 */
+RS_U32 SvcClipLogPull(RS_CLIP_LOG_ROW *out, RS_U32 maxCount);
+
+/* 内建剪贴板槽位快照（CLIP_VIEW 数据源）：环内现存条目按序位
+ * （0 最老）抄进 out，返回条数（至多 maxCount——上限 RS_CLIP_VIEW_MAX）。 */
+RS_U32 SvcClipViewPull(RS_CLIP_VIEW_ROW *out, RS_U32 maxCount);
+
 /* ------------------------------------------------------------------ */
 /* SvcRules — 规则表 + 持久化 + 内核同步                                 */
 /*                                                                      */
@@ -189,9 +225,18 @@ int  SvcRulesClearAll(void);
 
 /* 弹框六决策落规则（SvcDriver 回执路径调用）：*_ONCE 不落返回 0；
  * *ALL → process 精确 + target "*" + WILDCARD；*TARGET → process/target
- * 双精确（flags=0）——翻译语义与内核 KRuleFromDecision 逐字一致。 */
+ * 双精确（flags=0）——翻译语义与内核 KRuleFromDecision 逐字一致。
+ * net 类 *TARGET 走 SvcRulesNetAddTarget 解析展开面（issue #39）。 */
 int  SvcRulesLandDecision(RS_U32 decision, RS_U32 kind,
                           const WCHAR *process, const WCHAR *target);
+
+/* net 类规则入库面（issue #39）：目标为域名形时 GetAddrInfoW 解析、
+ * 每个 A/AAAA 结果落一条等价 ip:port 规则（多地址全展开，口照原词；
+ * 无口/口 0 按纯 IP 任意端口契约形展开）；IP 字面量形直落入表。
+ * 解析失败/畸形目标返回 0——调用方如实报错，不落静默空规则。
+ * file 类规则仍走 SvcRulesAddRule 直入（本面只管 net 目标）。 */
+int  SvcRulesNetAddTarget(RS_U32 action, const WCHAR *process,
+                          const WCHAR *target, RS_U32 flags);
 
 /* 内核全量同步：CLEAR + 分批 SET。未连接返回 0 不算错误（连接成功时
  * 会补一次全量）；连接下失败返回 0（调用方记日志）。 */
@@ -264,5 +309,24 @@ void   SvcLogResampleBootAnchor(void);
 
 int  SvcUiPipeStart(void);
 void SvcUiPipeStop(void);
+
+/* ------------------------------------------------------------------ */
+/* SvcDns — 域名目标的服务侧解析展开（issue #39）                        */
+/*                                                                      */
+/* 契约背景：内核联网匹配面只认字面 ip:port（IP-only 契约）——域名形       */
+/* 目标必须在本面展开成等价 ip:port 规则后才入表，否则静默永不命中。     */
+/* 解析时效取舍：一次性快照（v1 简单形）——解析发生在入库当下，域名后续   */
+/* 改指不追随，无后台重解析（成文于 SvcDns.c 头注）。                    */
+/* ------------------------------------------------------------------ */
+
+/* 展开回调：逐地址递出格式化好的 ip[:port] 目标串；返回 0 中断展开。 */
+typedef int (*SvcDnsTargetCb)(const WCHAR *targetWide, void *ctx);
+
+/* 解析 hostWide（纯域名主机段，已剥口）并逐 A/AAAA 结果回调。
+ * port/hasPort 是原词端口事实——口 0 与无口同按纯 IP 任意端口契约形
+ * 展开（无端口段）。解析失败/零结果/回调中断返回 0；至少一条递出
+ * 返回 1。 */
+int  SvcDnsResolveExpand(const WCHAR *hostWide, unsigned int port, int hasPort,
+                         SvcDnsTargetCb cb, void *ctx);
 
 #endif /* RS_SVC_H */
