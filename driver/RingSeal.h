@@ -65,6 +65,17 @@ BOOLEAN KProcessLookup(_In_ HANDLE processId,
                        _Out_writes_(bufChars) PWSTR buf,
                        _In_ ULONG bufChars);
 
+/* 按 PID 查映像全路径 + 发起链一次原子快照（issue #27——流量统计面
+ * R1 流上下文在流建立 classify 里取它；拷贝在锁内完成，出锁后调用方
+ * 独占快照）。chain 是调用方提供的 RS_KCHAIN_MAX×RS_PROCESS_MAX 宽串
+ * 数组（NULL 则只回 chainLen）；*chainLen 实考层数 ≤ RS_KCHAIN_MAX。
+ * 返回域与 KProcessLookup 同（命中 TRUE；链不随未命中出）。 */
+BOOLEAN KProcessLookupWithChain(_In_ HANDLE processId,
+                                _Out_writes_(bufChars) PWSTR buf,
+                                _In_ ULONG bufChars,
+                                _Out_writes_(RS_KCHAIN_MAX) WCHAR (*chain)[RS_PROCESS_MAX],
+                                _Out_ ULONG *chainLen);
+
 /* 系统进程与自家组件旁路名单（防自锁/死锁）：命中者一切访问直接放行，
  * 不问规则不问服务。匹配对象为映像路径的最后一段（映像名），忽略大小写。 */
 BOOLEAN RsIsSystemBypass(_In_ PCWSTR imagePath);
@@ -171,6 +182,32 @@ RS_U32 KCommAsk(_Inout_ RS_KERNEL_ASK *ask);
 
 NTSTATUS NetStart(_In_ PDRIVER_OBJECT driverObject);
 void     NetStop(void);
+
+/* WFP 注册锚设备对象只读取用（issue #27：KTraffic 复用同锚——
+ * 取用面只在 NetStart 成功之后调用） */
+PDEVICE_OBJECT NetGetDeviceObject(void);
+
+/* ------------------------------------------------------------------ */
+/* KTraffic — 流量统计内核引擎（issue #27）：WFP 每应用字节计数 +          */
+/*   代理归账。六层 callout（ALE_FLOW_ESTABLISHED_V4/V6 建流上下文 +       */
+/*   STREAM_V4/V6 计 TCP + DATAGRAM_DATA_V4/V6 计 UDP）；归账纯函数        */
+/*   语义与 common/RsTraffic.c 同构（tests/test_traffic.c 真值表锁）。     */
+/*   启动在 NetStart 之后（复用其注册锚设备对象），停止先于 NetStop        */
+/*   （逆序排空——callout 解注册契约清 flow 上下文，次序成文见              */
+/*   KTraffic.c 头注）。                                                 */
+/* ------------------------------------------------------------------ */
+
+NTSTATUS KTrafficStart(_In_ PDEVICE_OBJECT deviceObject);
+void     KTrafficStop(void);
+
+/* 消息面（KComm 分派，PASSIVE_LEVEL）：
+ *   TRAFFIC_PULL：槽位下标游标批拉（契约 RsProto.h 成文：cursor=0 从头，
+ *     nextCursor 非 0=续位下标、0=表尽）；
+ *   PROXY_SYNC：代理进程集+端口集整组替换（覆盖式快照换指针）；
+ *   TRAFFIC_RESET：计数清零（映像登记保留，槽位无悬挂面）。 */
+void     KTrafficPull(_In_ RS_U64 cursor, _Out_ RS_WIRE_TRAFFIC_BATCH *batch);
+NTSTATUS KTrafficProxySync(_In_ const RS_WIRE_PROXY_SYNC *syncMsg);
+void     KTrafficReset(void);
 
 /* ------------------------------------------------------------------ */
 /* FileOps — 文件拦截面（issue #3）：三个 IRP_MJ pre-callback            */

@@ -90,6 +90,11 @@ typedef uint16_t RS_WCHAR; /* Windows 宽字符语义：恒 16 位，见头注 *
 #define RS_RULE_WILDCARD 0x2u  /* 目标 "*" 通配该类别一切                      */
 #define RS_RULE_MAX      4096u /* 规则表上限                                  */
 
+/* 发起链每进程层数上界（issue #27）：进程创建回调沿父 PID 上溯祖先
+ * 映像链，最多 RS_KCHAIN_MAX 层；更深截断（不因截断失败），链断在
+ * 可考处按断点为止成文——见 KProcess.c 头注。 */
+#define RS_KCHAIN_MAX 4u
+
 /* ------------------------------------------------------------------ */
 /* 消息类型                                                           */
 /* ------------------------------------------------------------------ */
@@ -102,6 +107,13 @@ typedef uint16_t RS_WCHAR; /* Windows 宽字符语义：恒 16 位，见头注 *
 #define RS_MSG_RULES_DEL   5u  /* 按序号删除一条                        */
 #define RS_MSG_RULES_STATS 6u  /* 查询统计                              */
 #define RS_MSG_RULES_CLEAR 7u  /* 清空（全量同步的第一步）              */
+/* issue #27 追加（流量统计面；服务 → 内核） */
+#define RS_MSG_TRAFFIC_PULL  8u  /* 拉流量批（游标在消息体，见
+                                     RS_WIRE_TRAFFIC_BATCH 段头注）   */
+#define RS_MSG_PROXY_SYNC    9u  /* 代理进程集+端口集全量同步（覆盖式
+                                     快照，整批替换内核侧旧名单）       */
+#define RS_MSG_TRAFFIC_RESET 10u /* 内核侧流量计数清零（v1 从服务起算
+                                     的累计口径——见段头注）           */
 
 /* 驱动通信口与两条用户态管道（服务 ↔ 弹框、服务 ↔ 主界面）。
  * 以窄串字面量成文——L"" 宽字面量在 gcc 用户态是 32 位 wchar_t、
@@ -201,6 +213,68 @@ typedef struct RS_WIRE_STATS {
     RS_U64 rulesCount;
     RS_U64 reserved;
 } RS_WIRE_STATS;
+
+/* ------------------------------------------------------------------ */
+/* 流量统计走线（issue #27；契约只加不改不删）                            */
+/*                                                                      */
+/* 语义成文（取舍登记处）：                                              */
+/*   - 代理进程集匹配按映像路径末段（映像名）忽略大小写——与内核          */
+/*     RsIsSystemBypass 同语义；名单项是纯映像名（clash.exe 等）。        */
+/*     RS_WIRE_PROXY_SYNC.images 按全路径或纯映像名给均可（匹配面取      */
+/*     末段），v1 服务侧给全路径。                                       */
+/*   - @relay 桶既不摊给应用也不隐藏：独立行出现在导出批里，映像名即      */
+/*     保留名 RS_TRAFFIC_RELAY_NAME。保留名与真实映像名理论上可撞车      */
+/*     （Windows 文件名允许 '@'），撞车即同桶合并——病态输入可接受。      */
+/*   - 计数从驱动加载（或最近一次 TRAFFIC_RESET）起累计：v1 无跨重启      */
+/*     持久层，RESET 清零后从头累计；这是 issue 成文的「从服务起算」      */
+/*     口径（服务上线后发 RESET 定基准）。                                */
+/*   - TRAFFIC_PULL 游标是内核侧槽位表下标：0=从头开始；nextCursor=      */
+/*     下一批起始槽位下标；表尽回 0（服务侧循环拉取直到收到 0；一轮      */
+/*     完整导出后重新从 0 起）。游标与 LOG_PULL 的 serial 游标不同形       */
+/*     ——槽位表是键值面非环面，下标即持久位点，无「游标锁死」问题。      */
+/* ------------------------------------------------------------------ */
+#define RS_WIRE_PROXY_MAX       8u    /* 代理进程集单批上限 */
+#define RS_WIRE_PROXY_PORTS_MAX 16u   /* 代理端口集单批上限 */
+#define RS_WIRE_TRAFFIC_MAX     32u   /* 流量批单批行数上限 */
+
+/* 归账桶取值（rs_traffic_bucket 返回域；真值表锁 tests/test_traffic.c）*/
+#define RS_TRAFFIC_BUCKET_SKIP      0u  /* 不计：代理回环腿（防双计） */
+#define RS_TRAFFIC_BUCKET_OWNER     1u  /* 计属主映像 */
+#define RS_TRAFFIC_BUCKET_OWNER_VIA 2u  /* 计属主映像 + via proxy 标志 */
+#define RS_TRAFFIC_BUCKET_RELAY     3u  /* 计独立 @relay 桶 */
+
+/* 代理重发 WAN 流量的归账保留名：窄串成文（契约铁律——宽字面量两态
+ * 宽度不一），消费侧各自零扩展成宽串（三个字符全 ASCII 无损）。 */
+#define RS_TRAFFIC_RELAY_NAME "@relay"
+
+/* 归账导出行：一映像一桶一行（诚实原则——不折叠同映像不同路径的
+ * 行数，也不把 @relay 摊进任何应用行）。 */
+typedef struct RS_WIRE_TRAFFIC_ROW {
+    RS_U64 bytesUp;
+    RS_U64 bytesDown;
+    RS_U64 flows;
+    RS_U32 flags;      /* 位 0 = via proxy（R4 显示标注）；其余 0 */
+    RS_U32 reserved;
+    RS_WCHAR image[RS_PROCESS_MAX]; /* 映像全路径或 @relay（NUL 终止） */
+} RS_WIRE_TRAFFIC_ROW;
+
+/* TRAFFIC_PULL 的应答体：批 ≤ RS_WIRE_TRAFFIC_MAX 行。 */
+typedef struct RS_WIRE_TRAFFIC_BATCH {
+    RS_U64 nextCursor; /* 0 = 表尽（或表空）；否则下一批起始槽位 */
+    RS_U32 count;      /* ≤ RS_WIRE_TRAFFIC_MAX */
+    RS_U32 reserved;
+    RS_WIRE_TRAFFIC_ROW rows[RS_WIRE_TRAFFIC_MAX];
+} RS_WIRE_TRAFFIC_BATCH;
+
+/* PROXY_SYNC 的请求体：全量替换（覆盖式快照）——imageCount/portCount
+ * 为 0 即清空代理面（此后一切按无代理计）。ports 值域 0..65535，
+ * 越界值内核侧按非法条目丢弃（不缩批不猜）。 */
+typedef struct RS_WIRE_PROXY_SYNC {
+    RS_U32 imageCount;   /* ≤ RS_WIRE_PROXY_MAX */
+    RS_U32 portCount;    /* ≤ RS_WIRE_PROXY_PORTS_MAX */
+    RS_WCHAR images[RS_WIRE_PROXY_MAX][RS_PROCESS_MAX]; /* NUL 终止 */
+    RS_U32 ports[RS_WIRE_PROXY_PORTS_MAX];
+} RS_WIRE_PROXY_SYNC;
 
 /* ------------------------------------------------------------------ */
 /* 服务 ↔ 弹框管道 \\.\pipe\RingSealPopup：RS_POP_MESSAGE               */

@@ -150,6 +150,7 @@
     <ClCompile Include="KComm.c" />
     <ClCompile Include="FileOps.c" />
     <ClCompile Include="NetOps.c" />
+    <ClCompile Include="KTraffic.c" />
   </ItemGroup>
   <ItemGroup>
     <ClInclude Include="RingSeal.h" />
